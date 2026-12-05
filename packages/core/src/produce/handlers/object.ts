@@ -95,8 +95,10 @@ export function getDraft(
         if (nextAncestors.has(raw as object)) {
           throw new Error(`[Syncraft Labs] Circular reference detected at path "${fullPath.join(".")}". State must be a plain acyclic object tree.`);
         }
-        assertNoCycles(actualValue, undefined, fullPath);
-        if (ctx.devMode) validateStateShape(actualValue, "draft mutation", fullPath);
+        if (ctx.devMode) {
+          assertNoCycles(actualValue, undefined, fullPath);
+          validateStateShape(actualValue, "draft mutation", fullPath);
+        }
       } else if (typeof actualValue === "function" && ctx.devMode) {
         validateStateShape(actualValue, "draft mutation", fullPath);
       }

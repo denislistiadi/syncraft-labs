@@ -7,7 +7,7 @@ export default defineConfig({
   splitting: false,
   sourcemap: true,
   clean: true,
-  treeshake: false,
+  treeshake: true,
   minify: false,
   // External dependencies (idb) remain external, core modules are bundled for distribution.
   external: [],

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { assertNoCycles } from "../guards.js";
 import { produceWithPatches } from "../produce.js";
 import { createSyncStore } from "../store.js";
@@ -160,6 +160,72 @@ describe("produceWithPatches circular reference detection", () => {
     expect(next.user.name).toBe("Alice Updated");
     expect(next.tags).toEqual(["ts", "js", "node"]);
     expect(patches.length).toBeGreaterThan(0);
+  });
+});
+
+describe("production mode gating", () => {
+  let originalNodeEnv: string | undefined;
+
+  beforeEach(() => {
+    originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+  });
+
+  afterEach(() => {
+    if (originalNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = originalNodeEnv;
+    }
+  });
+
+  it("should skip assertNoCycles for a circular baseState in production", () => {
+    const base: Record<string, unknown> = { count: 0 };
+    base.self = base;
+
+    expect(() => {
+      const [next, patches] = produceWithPatches(base, (draft) => {
+        draft.count = 1;
+      });
+      expect(next.count).toBe(1);
+      expect(patches.length).toBeGreaterThan(0);
+    }).not.toThrow();
+  });
+
+  it("should skip assertNoCycles for a circular value assigned to an object draft in production", () => {
+    const base: { item: Record<string, unknown> | null } = { item: null };
+
+    expect(() => {
+      produceWithPatches(base, (draft) => {
+        const circular: Record<string, unknown> = { id: 1 };
+        circular.self = circular;
+        draft.item = circular;
+      });
+    }).not.toThrow();
+  });
+
+  it("should skip assertNoCycles for a circular value added to a Map draft in production", () => {
+    const base = { items: new Map<string, Record<string, unknown>>() };
+
+    expect(() => {
+      produceWithPatches(base, (draft) => {
+        const circular: Record<string, unknown> = { id: 1 };
+        circular.self = circular;
+        draft.items.set("item-1", circular);
+      });
+    }).not.toThrow();
+  });
+
+  it("should skip assertNoCycles for a circular replacement state in production", () => {
+    const base = { count: 0 };
+
+    expect(() => {
+      produceWithPatches(base, () => {
+        const replacement: Record<string, unknown> = { count: 10 };
+        replacement.loop = replacement;
+        return replacement as typeof base;
+      });
+    }).not.toThrow();
   });
 });
 
