@@ -1,6 +1,10 @@
 export function isDevMode(): boolean {
-  const nodeEnv = (globalThis as Record<string, unknown>).process as
-    | { env?: { NODE_ENV?: string } }
-    | undefined;
-  return nodeEnv?.env?.NODE_ENV !== "production";
+  try {
+    // Keep this as a direct static expression so bundlers (Vite/Webpack/esbuild)
+    // can replace `process.env.NODE_ENV` and dead-code-eliminate dev checks.
+    // A bare `process` reference in a browser throws ReferenceError, caught below.
+    return process.env.NODE_ENV !== "production";
+  } catch {
+    return false;
+  }
 }
