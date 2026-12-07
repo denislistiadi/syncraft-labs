@@ -21,7 +21,7 @@ export function useNetworkStatus(
   controller: VueStoreController<any>,
 ): UseNetworkStatusReturn {
   const isOffline = ref<boolean>(
-    typeof navigator !== "undefined" ? !navigator.onLine : false,
+    typeof navigator !== "undefined" && navigator.onLine === false,
   );
 
   const handleOnline = () => {

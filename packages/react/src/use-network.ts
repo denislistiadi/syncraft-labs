@@ -16,7 +16,7 @@ import type { ReactStoreController } from "./controller.js";
  */
 export function useNetworkStatus(controller: ReactStoreController<any>): boolean {
   const [isOffline, setIsOffline] = useState(
-    typeof navigator !== "undefined" ? !navigator.onLine : false,
+    typeof navigator !== "undefined" && navigator.onLine === false,
   );
 
   useEffect(() => {

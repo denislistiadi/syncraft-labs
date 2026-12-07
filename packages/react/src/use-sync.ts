@@ -87,11 +87,39 @@ export function useSync<T extends Record<string, unknown>, R = T | undefined>(
     return selection;
   }, [store]);
 
-  const data = useSyncExternalStore(subscribeStore, getSnapshot);
+  const serverSnapshotRef = useRef<{
+    selector: UseSyncOptions<T, R>["selector"];
+    value: R;
+  } | null>(null);
 
-  // Lifecycle state binding via useSyncExternalStore
+  // The store has no in-memory state before hydration, so the server snapshot
+  // must mirror the client's pre-hydration snapshot (`undefined`, or
+  // `selector(undefined)` when a selector is configured). Cache it by selector
+  // identity so React always receives the same reference on the server.
+  const getServerSnapshot = useCallback((): R => {
+    const selector = selectorRef.current;
+    const cached = serverSnapshotRef.current;
+    if (cached !== null && cached.selector === selector) {
+      return cached.value;
+    }
+
+    const value = selector ? selector(undefined) : (undefined as unknown as R);
+    serverSnapshotRef.current = { selector, value };
+    return value;
+  }, []);
+
+  const data = useSyncExternalStore(
+    subscribeStore,
+    getSnapshot,
+    getServerSnapshot,
+  );
+
+  // Lifecycle state binding via useSyncExternalStore. The controller snapshot
+  // is a stable object reference until lifecycle state actually changes, so it
+  // can also serve as the cached server snapshot during hydration.
   const lifecycleSnapshot = useSyncExternalStore(
     controller.subscribe,
+    controller.getSnapshot,
     controller.getSnapshot,
   );
 
