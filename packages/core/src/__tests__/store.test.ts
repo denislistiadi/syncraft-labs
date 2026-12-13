@@ -12,7 +12,8 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { openDB } from "idb";
 import { createSyncStore } from "../store.js";
 import type { SyncStore } from "../types.js";
-import { DB_PREFIX, DB_VERSION, META_STORE } from "../storage/db.js";
+import { DB_PREFIX, DB_VERSION, META_STORE, STATE_ENTITIES_STORE } from "../storage/db.js";
+import { isEncryptedPayload } from "../crypto/index.js";
 import * as persistence from "../store/persistence.js";
 
 // ─────────────────────────────────────────────────────────────
@@ -1086,6 +1087,148 @@ describe("createSyncStore", () => {
       spy.mockRestore();
       consoleSpy.mockRestore();
       store.destroy();
+    });
+
+    it("should persist server state to IndexedDB and restore it across instances", async () => {
+      const key = uniqueKey();
+
+      const store1 = createSyncStore<CollectionState>({
+        storageKey: key,
+        storageMode: "collection",
+        idField: "id",
+      });
+      await store1.hydrate();
+
+      await store1.setServerState({
+        a: { id: "a", name: "Entity A", score: 1 },
+        b: { id: "b", name: "Entity B", score: 2 },
+      });
+      store1.destroy();
+
+      const store2 = createSyncStore<CollectionState>({
+        storageKey: key,
+        storageMode: "collection",
+        idField: "id",
+      });
+      await store2.hydrate();
+
+      expect(store2.getSnapshot()).toEqual({
+        a: { id: "a", name: "Entity A", score: 1 },
+        b: { id: "b", name: "Entity B", score: 2 },
+      });
+
+      store2.destroy();
+    });
+
+    it("should replace the persisted collection when server state omits entities", async () => {
+      const key = uniqueKey();
+
+      const store1 = createSyncStore<CollectionState>({
+        storageKey: key,
+        storageMode: "collection",
+        idField: "id",
+      });
+      await store1.hydrate();
+
+      await store1.setServerState({
+        a: { id: "a", name: "Entity A", score: 1 },
+        b: { id: "b", name: "Entity B", score: 2 },
+      });
+      await store1.setServerState({
+        b: { id: "b", name: "Entity B updated", score: 3 },
+      });
+      store1.destroy();
+
+      const store2 = createSyncStore<CollectionState>({
+        storageKey: key,
+        storageMode: "collection",
+        idField: "id",
+      });
+      await store2.hydrate();
+
+      expect(store2.getSnapshot()).toEqual({
+        b: { id: "b", name: "Entity B updated", score: 3 },
+      });
+
+      store2.destroy();
+    });
+
+    it("should clear the persisted collection when server state is empty", async () => {
+      const key = uniqueKey();
+
+      const store1 = createSyncStore<CollectionState>({
+        storageKey: key,
+        storageMode: "collection",
+        idField: "id",
+      });
+      await store1.hydrate();
+
+      await store1.setServerState({
+        a: { id: "a", name: "Entity A", score: 1 },
+        b: { id: "b", name: "Entity B", score: 2 },
+      });
+      await store1.setServerState({});
+      store1.destroy();
+
+      const db = await openDB(`${DB_PREFIX}${key}`, DB_VERSION);
+      const keys = await db.getAllKeys(STATE_ENTITIES_STORE);
+      db.close();
+      expect(keys).toHaveLength(0);
+
+      const store2 = createSyncStore<CollectionState>({
+        storageKey: key,
+        storageMode: "collection",
+        idField: "id",
+      });
+      await store2.hydrate();
+
+      expect(store2.getSnapshot()).toBeUndefined();
+
+      store2.destroy();
+    });
+
+    it("should persist encrypted server state in collection mode", async () => {
+      const key = uniqueKey();
+      const encryptionKey = "collection-server-state-passphrase";
+
+      const store1 = createSyncStore<CollectionState>({
+        storageKey: key,
+        storageMode: "collection",
+        idField: "id",
+        encryptionKey,
+      });
+      await store1.hydrate();
+
+      await store1.setServerState({
+        a: { id: "a", name: "Entity A", score: 1 },
+        b: { id: "b", name: "Entity B", score: 2 },
+      });
+      store1.destroy();
+
+      const db = await openDB(`${DB_PREFIX}${key}`, DB_VERSION);
+      const values = await db.getAll(STATE_ENTITIES_STORE);
+      db.close();
+
+      expect(values).toHaveLength(2);
+      for (const value of values) {
+        expect(isEncryptedPayload(value)).toBe(true);
+      }
+      expect(JSON.stringify(values)).not.toContain("Entity A");
+
+      const store2 = createSyncStore<CollectionState>({
+        storageKey: key,
+        storageMode: "collection",
+        idField: "id",
+        encryptionKey,
+      });
+      await store2.hydrate();
+
+      expect(store2.getSnapshot()).toEqual({
+        a: { id: "a", name: "Entity A", score: 1 },
+        b: { id: "b", name: "Entity B", score: 2 },
+      });
+
+      store2.destroy();
     });
   });
 

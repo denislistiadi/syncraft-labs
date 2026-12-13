@@ -159,6 +159,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
           ctx.onQuotaExceeded,
           undefined,
           ctx.cryptoKey,
+          { fullRewrite: true },
         );
       } finally {
         release();
