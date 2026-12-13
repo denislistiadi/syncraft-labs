@@ -33,17 +33,22 @@ export function getMapDraft(
             const keyStr = assertStringKey(key, path);
             const hadKey = source.has(key);
             const oldValue = hadKey ? source.get(key) : undefined;
-            if (hadKey && oldValue === value) return ctx.proxies.get(target) ?? target;
-            validateValue(ctx, value, [...path, "$entries", keyStr]);
+            let actualValue = value;
+            if (actualValue && typeof actualValue === "object" && (actualValue as Record<string, unknown>).__isProxy === true) {
+              const rawTarget = (actualValue as Record<string, unknown>).__target as object;
+              actualValue = ctx.copies.get(rawTarget) ?? rawTarget;
+            }
+            if (hadKey && oldValue === actualValue) return ctx.proxies.get(target) ?? target;
+            validateValue(ctx, actualValue, [...path, "$entries", keyStr]);
             markChanged(ctx, target);
             const copy = ctx.copies.get(target);
-            copy.set(key, value);
+            copy.set(key, actualValue);
             ctx.isDirty.value = true;
             if (hadKey) {
-              ctx.patches.push({ op: "replace", path: [...path, "$entries", keyStr], value });
+              ctx.patches.push({ op: "replace", path: [...path, "$entries", keyStr], value: actualValue });
               ctx.inversePatches.push({ op: "replace", path: [...path, "$entries", keyStr], value: oldValue });
             } else {
-              ctx.patches.push({ op: "add", path: [...path, "$entries", keyStr], value });
+              ctx.patches.push({ op: "add", path: [...path, "$entries", keyStr], value: actualValue });
               ctx.inversePatches.push({ op: "remove", path: [...path, "$entries", keyStr] });
             }
             return ctx.proxies.get(target) ?? target;

@@ -269,8 +269,10 @@ describe("Map support", () => {
     expect(patches[0]).toEqual({ op: "remove", path: ["data", "$entries", "a"] });
     expect(patches[1]).toEqual({ op: "remove", path: ["data", "$entries", "b"] });
     expect(inverse).toHaveLength(2);
-    expect(inverse[0]).toEqual({ op: "add", path: ["data", "$entries", "a"], value: 1 });
-    expect(inverse[1]).toEqual({ op: "add", path: ["data", "$entries", "b"], value: 2 });
+    // Inverse patches are returned in reverse (apply-ready) order.
+    expect(inverse[0]).toEqual({ op: "add", path: ["data", "$entries", "b"], value: 2 });
+    expect(inverse[1]).toEqual({ op: "add", path: ["data", "$entries", "a"], value: 1 });
+    expect(applyPatches(next, inverse)).toEqual(base);
   });
 
   it("should preserve immutability on map.set()", () => {
@@ -402,8 +404,10 @@ describe("Set support", () => {
     expect(patches[0]).toEqual({ op: "remove", path: ["data", "$values", "a"] });
     expect(patches[1]).toEqual({ op: "remove", path: ["data", "$values", "b"] });
     expect(inverse).toHaveLength(2);
-    expect(inverse[0]).toEqual({ op: "add", path: ["data", "$values", "a"], value: "a" });
-    expect(inverse[1]).toEqual({ op: "add", path: ["data", "$values", "b"], value: "b" });
+    // Inverse patches are returned in reverse (apply-ready) order.
+    expect(inverse[0]).toEqual({ op: "add", path: ["data", "$values", "b"], value: "b" });
+    expect(inverse[1]).toEqual({ op: "add", path: ["data", "$values", "a"], value: "a" });
+    expect(applyPatches(next, inverse)).toEqual(base);
   });
 
   it("should preserve immutability on set.add()", () => {
@@ -608,3 +612,86 @@ describe("Map & Set edge cases", () => {
   });
 });
 
+describe("inversePatches ordering", () => {
+  it("should return inverse patches ready to apply when the same property is written twice", () => {
+    const base = { count: 1 };
+    const [next, patches, inversePatches] = produceWithPatches(base, (d) => {
+      d.count = 2;
+      d.count = 3;
+    });
+    expect(next).toEqual({ count: 3 });
+    expect(patches).toEqual([
+      { op: "replace", path: ["count"], value: 2 },
+      { op: "replace", path: ["count"], value: 3 },
+    ]);
+    expect(inversePatches).toEqual([
+      { op: "replace", path: ["count"], value: 2 },
+      { op: "replace", path: ["count"], value: 1 },
+    ]);
+    expect(applyPatches(next, inversePatches)).toEqual(base);
+  });
+
+  it("should return inverse patches in reverse order for consecutive array pushes", () => {
+    const base = { arr: [1, 2] };
+    const [next, , inversePatches] = produceWithPatches(base, (d) => {
+      d.arr.push(3);
+      d.arr.push(4);
+    });
+    expect(next).toEqual({ arr: [1, 2, 3, 4] });
+    expect(inversePatches).toEqual([
+      { op: "remove", path: ["arr", 3] },
+      { op: "remove", path: ["arr", 2] },
+    ]);
+    expect(applyPatches(next, inversePatches)).toEqual(base);
+  });
+});
+
+describe("draft proxy unwrapping", () => {
+  it("should treat a returned root draft like returning undefined and keep patches granular", () => {
+    const base = { a: 1 };
+    const [next, patches, inversePatches] = produceWithPatches(base, (d) => {
+      d.a = 2;
+      return d;
+    });
+    expect(next).toEqual({ a: 2 });
+    expect("__isProxy" in (next as object)).toBe(false);
+    expect(() => structuredClone(next)).not.toThrow();
+    expect(patches).toEqual([{ op: "replace", path: ["a"], value: 2 }]);
+    expect(applyPatches(next, inversePatches)).toEqual(base);
+  });
+
+  it("should return a no-op result when the untouched root draft is returned", () => {
+    const base = { a: 1 };
+    const [next, patches, inversePatches] = produceWithPatches(base, (d) => d);
+    expect(next).toBe(base);
+    expect(patches).toEqual([]);
+    expect(inversePatches).toEqual([]);
+  });
+
+  it("should unwrap a returned nested draft before exposing it as nextState", () => {
+    const base = { nested: { count: 1 }, other: true };
+    const [next, patches, inversePatches] = produceWithPatches(base, (d) => {
+      d.nested.count = 2;
+      return d.nested as any;
+    });
+    expect(next).toEqual({ count: 2 });
+    expect("__isProxy" in (next as object)).toBe(false);
+    expect(() => structuredClone(next)).not.toThrow();
+    expect(() => structuredClone(patches)).not.toThrow();
+    expect(patches).toEqual([{ op: "replace", path: [], value: { count: 2 } }]);
+    expect(applyPatches(next, inversePatches)).toEqual(base);
+  });
+
+  it("should unwrap a draft passed to Map.set()", () => {
+    const base = { map: new Map<string, unknown>(), nested: { count: 1 } };
+    const [next, patches] = produceWithPatches(base, (d) => {
+      d.map.set("copy", d.nested);
+    });
+    const stored = next.map.get("copy") as Record<string, unknown>;
+    expect(stored).toEqual({ count: 1 });
+    expect("__isProxy" in stored).toBe(false);
+    expect(() => structuredClone(next)).not.toThrow();
+    expect(patches).toEqual([{ op: "add", path: ["map", "$entries", "copy"], value: { count: 1 } }]);
+    expect(() => structuredClone(patches)).not.toThrow();
+  });
+});
