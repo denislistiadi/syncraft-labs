@@ -275,5 +275,70 @@ describe("BaseStoreController integration", () => {
       warnSpy.mockRestore();
       release();
     });
+
+    it("clears every original entry after a compacted push with a void pusher", async () => {
+      const [firstId, secondId] = await seedTwoEntries();
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const onPushResult = vi.fn();
+      const pusher = vi.fn(async (): Promise<void> => {});
+      const release = registerSync({ pusher, compaction: "merge", onPushResult });
+
+      await controller.runSyncLoop();
+
+      expect(pusher).toHaveBeenCalledTimes(1);
+      expect(await store.getOutbox()).toHaveLength(0);
+      expect(onPushResult).toHaveBeenCalledTimes(1);
+      const acknowledgedIds = (onPushResult.mock.calls[0]![0] as OutboxAck[]).map((ack) => ack.id);
+      expect(acknowledgedIds).toEqual([firstId, secondId]);
+      warnSpy.mockRestore();
+      release();
+    });
+
+    it.each(["rejected", "conflict"] as const)(
+      "clears a %s entry without advancing lastSyncedBase to the local snapshot",
+      async (status) => {
+        const pusher = vi.fn(async (entries: readonly { id: string }[]): Promise<OutboxAck[]> => [
+          { id: entries[0]!.id, status },
+        ]);
+        const release = registerSync({ pusher });
+        const baseBefore = controller.lastSyncedBase;
+
+        await store.set((draft) => {
+          draft.count = 9;
+        });
+        const localSnapshot = store.getSnapshot();
+
+        await controller.runSyncLoop();
+
+        expect(await store.getOutbox()).toHaveLength(0);
+        expect(controller.lastSyncedBase).toEqual(baseBefore);
+        expect(controller.lastSyncedBase).not.toEqual(localSnapshot);
+        release();
+      },
+    );
+
+    it("halts the sync queue on a non-retryable error without logging a retry", async () => {
+      await store.set((draft) => {
+        draft.count = 5;
+      });
+      const logger = { warn: vi.fn(), error: vi.fn() };
+      const syncError = new SyncraftError("Forbidden", { source: "sync", retryable: false });
+      const pusher = vi.fn(async (): Promise<void> => {
+        throw syncError;
+      });
+      const release = registerSync({ pusher, logger });
+      const scheduleSpy = vi.spyOn(controller, "scheduleNextSync");
+
+      await controller.runSyncLoop();
+
+      const retryWarnings = logger.warn.mock.calls.filter(
+        ([message]) => typeof message === "string" && message.includes("retrying in"),
+      );
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("non-retryable"));
+      expect(retryWarnings).toHaveLength(0);
+      expect(scheduleSpy).not.toHaveBeenCalled();
+      expect(controller.error).toBe(syncError);
+      release();
+    });
   });
 });

@@ -198,7 +198,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
       logger.warn(
         "[Syncraft Labs] pusher() returned no acknowledgements, so every pushed entry is treated as applied. Return OutboxAck[] to keep entries the server did not commit.",
       );
-      return pushedEntries.map((entry) => ({ id: entry.id, status: "applied" }));
+      return originalIds.map((id) => ({ id, status: "applied" }));
     }
 
     const acksById = new Map<string, OutboxAck>();
@@ -291,10 +291,12 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
       }
 
       this.retryCount = 0;
-      // Only advance the merge base once every local mutation has been
-      // confirmed, otherwise pending edits would be treated as synced.
+      // Only advance the merge base once every pushed mutation was applied and
+      // the outbox has drained. A rejected or conflicting ack means the local
+      // snapshot still contains unsynchronized edits.
       const remainingOutbox = await this.store.getOutbox();
-      if (remainingOutbox.length === 0) {
+      const allApplied = acks.every((ack) => ack.status === "applied");
+      if (allApplied && remainingOutbox.length === 0) {
         this.lastSyncedBase = this.store.getSnapshot();
       }
       this.latestOptions.onSyncSuccess?.();
@@ -303,23 +305,23 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
       this.notify();
       this.scheduleNextSync(this.latestOptions.syncInterval ?? DEFAULT_SYNC_INTERVAL);
     } catch (syncErr) {
-      this.retryCount++;
-      const delay = Math.min(BASE_RETRY_DELAY * Math.pow(2, this.retryCount), MAX_RETRY_DELAY);
-      const logger = this.latestOptions.logger ?? console;
-      logger.warn(`[Syncraft Labs] Sync failed (attempt ${this.retryCount}), retrying in ${delay}ms`, syncErr);
       const err = toSyncraftError(syncErr, "sync", true);
       this.error = err;
       this.isSyncing = false;
       this.latestOptions.onSyncError?.(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
       this.notify();
-      
+
+      const logger = this.latestOptions.logger ?? console;
       if (!err.retryable) {
-        const logger = this.latestOptions.logger ?? console;
-        logger.error(`[Syncraft Labs] Sync failed with non-retryable error. Halting sync queue until manually triggered.`);
-        this.syncInFlight = false;
+        logger.error(
+          "[Syncraft Labs] Sync failed with non-retryable error. Halting sync queue until manually triggered.",
+        );
         return;
       }
-      
+
+      this.retryCount++;
+      const delay = Math.min(BASE_RETRY_DELAY * Math.pow(2, this.retryCount), MAX_RETRY_DELAY);
+      logger.warn(`[Syncraft Labs] Sync failed (attempt ${this.retryCount}), retrying in ${delay}ms`, syncErr);
       this.scheduleNextSync(delay);
     } finally {
       this.syncInFlight = false;
