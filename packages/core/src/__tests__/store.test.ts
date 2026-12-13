@@ -12,9 +12,19 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { openDB } from "idb";
 import { createSyncStore } from "../store.js";
 import type { SyncStore } from "../types.js";
-import { DB_PREFIX, DB_VERSION, META_STORE, STATE_ENTITIES_STORE } from "../storage/db.js";
+import {
+  DB_PREFIX,
+  DB_VERSION,
+  META_STORE,
+  OUTBOX_ARCHIVE_STORE,
+  OUTBOX_STORE,
+  STATE_ENTITIES_STORE,
+  STATE_KEY,
+  STATE_STORE,
+} from "../storage/db.js";
 import { isEncryptedPayload } from "../crypto/index.js";
 import * as persistence from "../store/persistence.js";
+import { readArchivedOutbox, readOutbox } from "../storage/outbox.js";
 
 // ─────────────────────────────────────────────────────────────
 // Test State Shape
@@ -1632,6 +1642,150 @@ describe("createSyncStore", () => {
 
       store.destroy();
     });
+  });
+});
+
+describe("outbox chronological ordering", () => {
+  function patchValue(entry: { patches: readonly { value?: unknown }[] }): unknown {
+    return entry.patches[0]?.value;
+  }
+
+  it("should return the earliest 50 of 120 pending mutations in order", async () => {
+    const store = await createHydratedStore();
+
+    for (let i = 1; i <= 120; i++) {
+      await store.set((draft) => {
+        draft.lastUpdated = i;
+      });
+    }
+
+    const outbox = await store.getOutbox(50);
+    expect(outbox).toHaveLength(50);
+    expect(outbox.map(patchValue)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+
+    for (let i = 1; i < outbox.length; i++) {
+      expect(outbox[i]!.timestamp).toBeGreaterThan(outbox[i - 1]!.timestamp);
+    }
+
+    store.destroy();
+  });
+
+  it("should return the earliest archived entries when a limit is applied", async () => {
+    const store = createSyncStore<TodoState>({
+      storageKey: uniqueKey(),
+      initialState: INITIAL_STATE,
+      retainSyncedEntries: true,
+    });
+    await store.hydrate();
+
+    for (let i = 1; i <= 20; i++) {
+      await store.set((draft) => {
+        draft.lastUpdated = i;
+      });
+    }
+
+    const pending = await store.getOutbox();
+    expect(pending).toHaveLength(20);
+    await store.clearOutbox(pending.map((entry) => entry.id));
+
+    const archived = await store.getArchivedOutbox(5);
+    expect(archived).toHaveLength(5);
+    expect(archived.map(patchValue)).toEqual([1, 2, 3, 4, 5]);
+
+    for (let i = 1; i < archived.length; i++) {
+      expect(archived[i]!.timestamp).toBeGreaterThan(archived[i - 1]!.timestamp);
+    }
+
+    store.destroy();
+  });
+
+  it("should fall back to sorting all entries when the timestamp index is unavailable", async () => {
+    const key = uniqueKey();
+    const db = await openDB(`${DB_PREFIX}${key}`, 5, {
+      upgrade(upgradeDb) {
+        upgradeDb.createObjectStore(OUTBOX_STORE, { keyPath: "id" });
+        upgradeDb.createObjectStore(OUTBOX_ARCHIVE_STORE, { keyPath: "id" });
+      },
+    });
+
+    const entries = [3, 1, 2].map((position) => ({
+      id: `id-${position}`,
+      timestamp: position,
+      patches: [{ op: "replace", path: ["lastUpdated"], value: position }],
+      inversePatches: [],
+    }));
+    for (const entry of entries) {
+      await db.put(OUTBOX_STORE, entry);
+      await db.put(OUTBOX_ARCHIVE_STORE, {
+        ...entry,
+        archivedAt: entry.timestamp,
+        syncStatus: "synced",
+      });
+    }
+
+    expect((await readOutbox(db, 2)).map(patchValue)).toEqual([1, 2]);
+    expect((await readArchivedOutbox(db, 2)).map(patchValue)).toEqual([1, 2]);
+
+    db.close();
+  });
+
+  it("should upgrade a populated v5 database to v6 without losing data or outbox order", async () => {
+    const key = uniqueKey();
+    const dbName = `${DB_PREFIX}${key}`;
+    const legacyState: TodoState = {
+      todos: [{ id: "legacy-1", text: "Legacy Task", done: false }],
+      lastUpdated: 500,
+    };
+    // IDs are intentionally reverse-alphabetical vs. chronological order so a
+    // key-ordered read would return the newest entries instead of the oldest.
+    const legacyEntries = Array.from({ length: 10 }, (_, index) => ({
+      id: `${String.fromCharCode(122 - index)}-legacy-${index + 1}`,
+      timestamp: index + 1,
+      patches: [{ op: "replace", path: ["lastUpdated"], value: index + 1 }],
+      inversePatches: [],
+    }));
+
+    const v5Db = await openDB(dbName, 5, {
+      upgrade(db) {
+        db.createObjectStore(STATE_STORE);
+        db.createObjectStore(STATE_ENTITIES_STORE);
+        db.createObjectStore(OUTBOX_STORE, { keyPath: "id" });
+        const archive = db.createObjectStore(OUTBOX_ARCHIVE_STORE, { keyPath: "id" });
+        archive.createIndex("timestamp", "timestamp");
+        archive.createIndex("archivedAt", "archivedAt");
+        db.createObjectStore(META_STORE);
+      },
+    });
+
+    await v5Db.put(STATE_STORE, legacyState, STATE_KEY);
+    for (const entry of legacyEntries) {
+      await v5Db.put(OUTBOX_STORE, entry);
+    }
+    await v5Db.put(META_STORE, { version: 1 }, "schema_version");
+    v5Db.close();
+
+    const store = createSyncStore<TodoState>({ storageKey: key });
+    const hydrated = await store.hydrate();
+
+    expect(hydrated).toEqual(legacyState);
+    expect(store.getSnapshot()).toEqual(legacyState);
+
+    const allOutbox = await store.getOutbox();
+    expect(allOutbox.map((entry) => entry.id)).toEqual(legacyEntries.map((entry) => entry.id));
+
+    const earliest = await store.getOutbox(5);
+    expect(earliest.map((entry) => entry.id)).toEqual(
+      legacyEntries.slice(0, 5).map((entry) => entry.id),
+    );
+    expect(earliest.map(patchValue)).toEqual([1, 2, 3, 4, 5]);
+
+    const upgraded = await openDB(dbName, DB_VERSION);
+    expect(upgraded.version).toBe(6);
+    expect(upgraded.transaction(OUTBOX_STORE).store.indexNames.contains("timestamp")).toBe(true);
+    expect(await upgraded.get(META_STORE, "schema_version")).toEqual({ version: 1 });
+    upgraded.close();
+
+    store.destroy();
   });
 });
 

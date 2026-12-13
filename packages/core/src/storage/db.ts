@@ -1,7 +1,7 @@
 import { deleteDB, openDB, type IDBPDatabase } from "idb";
 
 export const DB_PREFIX = "syncraft-labs_";
-export const DB_VERSION = 5;
+export const DB_VERSION = 6;
 export const STATE_STORE = "state" as const;
 export const STATE_ENTITIES_STORE = "state_entities" as const;
 export const OUTBOX_STORE = "outbox" as const;
@@ -14,10 +14,18 @@ export type SyncDB = IDBPDatabase<unknown>;
 export async function openSyncDB(storageKey: string): Promise<SyncDB> {
   const dbName = `${DB_PREFIX}${storageKey}`;
   return openDB(dbName, DB_VERSION, {
-    upgrade(db) {
+    upgrade(db, _oldVersion, _newVersion, transaction) {
       if (!db.objectStoreNames.contains(STATE_STORE)) db.createObjectStore(STATE_STORE);
       if (!db.objectStoreNames.contains(STATE_ENTITIES_STORE)) db.createObjectStore(STATE_ENTITIES_STORE);
-      if (!db.objectStoreNames.contains(OUTBOX_STORE)) db.createObjectStore(OUTBOX_STORE, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(OUTBOX_STORE)) {
+        const outboxStore = db.createObjectStore(OUTBOX_STORE, { keyPath: "id" });
+        outboxStore.createIndex("timestamp", "timestamp");
+      } else {
+        const outboxStore = transaction.objectStore(OUTBOX_STORE);
+        if (!outboxStore.indexNames.contains("timestamp")) {
+          outboxStore.createIndex("timestamp", "timestamp");
+        }
+      }
       if (!db.objectStoreNames.contains(OUTBOX_ARCHIVE_STORE)) {
         const archiveStore = db.createObjectStore(OUTBOX_ARCHIVE_STORE, { keyPath: "id" });
         archiveStore.createIndex("timestamp", "timestamp");
