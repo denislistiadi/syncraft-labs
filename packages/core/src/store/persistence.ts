@@ -49,6 +49,7 @@ export async function persistState<T>(
   onQuotaExceeded?: QuotaExceededHandler,
   outboxEntry?: OutboxEntry<T>,
   cryptoKey?: CryptoKey | null,
+  options?: { fullRewrite?: boolean },
 ): Promise<void> {
   const op = async () => {
     let collectionData: {
@@ -60,7 +61,7 @@ export async function persistState<T>(
 
     if (storageMode === "collection") {
       const deltas = extractCollectionDeltas(nextState, patches);
-      if (deltas.isFullRewrite) {
+      if (options?.fullRewrite || deltas.isFullRewrite) {
         const full =
           nextState && typeof nextState === "object"
             ? (nextState as Record<string, unknown>)
