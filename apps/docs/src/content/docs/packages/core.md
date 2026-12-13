@@ -71,6 +71,8 @@ Two patterns:
 - **Mutate the draft** (most common): `(draft) => { draft.count += 1; }`
 - **Replace entirely**: `() => freshDataFromServer`
 
+Returning the draft itself is also valid: `(draft) => { draft.count += 1; return draft; }` behaves like an in-place mutation. Patches stay granular, and draft proxies are unwrapped before they can appear in `nextState` or patch values.
+
 #### `OutboxEntry<T>`
 
 ```ts
@@ -78,9 +80,11 @@ interface OutboxEntry<T> {
   readonly id: string;           // UUID v4, also the idempotency key
   readonly timestamp: number;    // Unix ms
   readonly patches: Patch[];     // Applied JSON patches
-  readonly inversePatches: Patch[]; // Inverse patches for rollback
+  readonly inversePatches: Patch[]; // Undo patches in apply-ready (reverse) order
 }
 ```
+
+`patches` are ordered for forward application. `inversePatches` are stored in reverse order, ready to apply directly: `applyPatches(nextState, entry.inversePatches)` restores the pre-mutation state without a manual `.reverse()`.
 
 #### `OutboxAck`
 
@@ -204,6 +208,7 @@ Apply an array of Immer-style JSON patches to a base state object. Returns a new
 import { applyPatches } from "@syncraft-labs/core";
 
 const nextState = applyPatches(baseState, entry.patches);
+const rolledBack = applyPatches(nextState, entry.inversePatches);
 ```
 
 #### `Patch`

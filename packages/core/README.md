@@ -134,7 +134,7 @@ await store.hydrate();
 > 3. **Tamper Detection**: AES-GCM incorporates an authentication tag and a fresh, cryptographically random 12-byte IV for every write operation. Any modification or corruption of persisted ciphertext throws a `SyncraftError`.
 
 ### The Outbox Queue
-Every mutation appends an `OutboxEntry` containing patches and inverse patches to IndexedDB. Framework integrations drain this queue using a custom background `pusher` strategy.
+Every mutation appends an `OutboxEntry` containing patches and inverse patches to IndexedDB. Inverse patches are stored in apply-ready (reverse) order, so `applyPatches(nextState, entry.inversePatches)` restores the previous state without an extra `.reverse()`. Framework integrations drain this queue using a custom background `pusher` strategy.
 
 Since 0.9, `pusher` returns one `OutboxAck` per entry (`applied`, `conflict`, `rejected`, or `retry`). Entries the server did not confirm stay queued, and missing acknowledgements are treated as `retry`. Automatic compaction is opt-in with `compaction: "merge"`.
 
