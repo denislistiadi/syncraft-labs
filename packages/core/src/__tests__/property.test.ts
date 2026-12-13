@@ -29,7 +29,7 @@ describe("general property-based tests (plain objects)", () => {
         mutatePath(d, path, newValue);
       });
       expect(applyPatches(base, patches)).toEqual(next);
-      expect(applyPatches(next, inversePatches.reverse())).toEqual(base);
+      expect(applyPatches(next, inversePatches)).toEqual(base);
     }
   });
 
@@ -44,7 +44,7 @@ describe("general property-based tests (plain objects)", () => {
         mutatePath(d, path, newValue);
       });
       expect(applyPatches(base, patches)).toEqual(next);
-      expect(applyPatches(next, inversePatches.reverse())).toEqual(base);
+      expect(applyPatches(next, inversePatches)).toEqual(base);
     }
   });
 
@@ -64,7 +64,7 @@ describe("general property-based tests (plain objects)", () => {
         }
       });
       expect(applyPatches(base, patches)).toEqual(next);
-      expect(applyPatches(next, inversePatches.reverse())).toEqual(base);
+      expect(applyPatches(next, inversePatches)).toEqual(base);
     }
   });
 

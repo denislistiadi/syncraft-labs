@@ -21,7 +21,7 @@ interface OutboxEntry<T> {
   id: string;           // UUID — unique per mutation
   timestamp: number;    // Unix ms — when the mutation was created
   patches: Patch[];     // Applied patches — what changed
-  inversePatches: Patch[];  // Inverse patches — how to undo
+  inversePatches: Patch[];  // Undo patches in apply-ready (reverse) order
 }
 ```
 
@@ -30,9 +30,11 @@ interface OutboxEntry<T> {
 | Field | Use Case |
 |-------|----------|
 | `patches` | **Granular** — apply individual changes (add, replace, remove) |
-| `inversePatches` | **Undo** — server-side rollback if the mutation is rejected |
+| `inversePatches` | **Undo** — apply directly to the new state for server-side rollback |
 | `timestamp` | **Ordering** — resolve conflicts by time |
 | `id` | **Idempotency** — prevent duplicate processing |
+
+`inversePatches` are already reversed for you. Pass them straight to `applyPatches(nextState, inversePatches)` to roll back; do not call `.reverse()` manually.
 
 ---
 

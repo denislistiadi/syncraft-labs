@@ -49,7 +49,7 @@ Every time you mutate state via `update()`, the data flows through several stage
 Because Syncraft Labs updates the memory instantly (before IndexedDB confirms the write), the UI never hangs on slow storage. 
 
 However, if the IndexedDB write fails (e.g., due to strict storage quotas in private browsing), Syncraft Labs performs an **automatic rollback**:
-1. The memory is reverted to the previous state using captured `inversePatches`.
+1. The memory is reverted to the previous state using captured `inversePatches`, which are stored in apply-ready (reverse) order.
 2. All subscribers are re-notified with the reverted state.
 3. The UI gracefully snaps back, and the `error` state is populated for you to render a warning.
 
