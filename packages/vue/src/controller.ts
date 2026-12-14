@@ -75,6 +75,8 @@ export function getOrCreateController<T extends Record<string, unknown>>(
       idField: options.idField,
       schemaVersion: options.schemaVersion,
       migrate: options.migrate,
+      onRollback: options.onRollback,
+      logger: options.logger,
     } as unknown as SyncStoreConfig<T>);
     registry.set(key, store as unknown as SyncStore<never>);
   }
