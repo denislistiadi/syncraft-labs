@@ -50,8 +50,10 @@ export function useSync<T extends Record<string, unknown>, R = T | undefined>(
   const controller = getOrCreateController<T>(registry, key, options);
   const store = controller.store;
 
-  // Keep controller options updated on re-renders
-  controller.updateOptions(options);
+  // Keep controller options updated without mutating shared state during render.
+  useEffect(() => {
+    controller.updateOptions(options);
+  }, [controller, options]);
 
   // State binding via useSyncExternalStore with Selector
   const subscribeStore = useCallback(

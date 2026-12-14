@@ -314,6 +314,134 @@ describe("useSync (Vue)", () => {
     });
   });
 
+  describe("Adapter option forwarding", () => {
+    it("keeps syncing when a reader with empty options mounts after the writer", async () => {
+      const key = uniqueKey();
+      const pusher = vi.fn().mockResolvedValue(undefined);
+      let writer!: ComposableResult<TestState>;
+      let reader!: ComposableResult<TestState>;
+
+      const DualComponent = defineComponent({
+        setup() {
+          writer = useSync<TestState>(key, {
+            initialState: INITIAL_STATE,
+            pusher,
+            syncInterval: 30,
+          }) as ComposableResult<TestState>;
+          reader = useSync<TestState>(key, {}) as ComposableResult<TestState>;
+          return () => null;
+        },
+      });
+
+      mount(DualComponent, {
+        global: {
+          plugins: [createSyncraft()],
+        },
+      });
+
+      await waitFor(() => {
+        expect(writer.isHydrating.value).toBe(false);
+        expect(reader.isHydrating.value).toBe(false);
+      });
+
+      reader.update((draft) => {
+        draft.count = 1;
+      });
+
+      await waitFor(() => {
+        expect(pusher).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("starts syncing when a later component brings the pusher", async () => {
+      const key = uniqueKey();
+      const pusher = vi.fn().mockResolvedValue(undefined);
+      let reader!: ComposableResult<TestState>;
+      let writer!: ComposableResult<TestState>;
+
+      const DualComponent = defineComponent({
+        setup() {
+          reader = useSync<TestState>(key, {
+            initialState: INITIAL_STATE,
+          }) as ComposableResult<TestState>;
+          writer = useSync<TestState>(key, {
+            pusher,
+            syncInterval: 30,
+          }) as ComposableResult<TestState>;
+          return () => null;
+        },
+      });
+
+      mount(DualComponent, {
+        global: {
+          plugins: [createSyncraft()],
+        },
+      });
+
+      await waitFor(() => {
+        expect(reader.isHydrating.value).toBe(false);
+        expect(writer.isHydrating.value).toBe(false);
+      });
+
+      reader.update((draft) => {
+        draft.count = 1;
+      });
+
+      await waitFor(() => {
+        expect(pusher).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("forwards logger and onRollback from useSync options to the store", async () => {
+      const key = uniqueKey();
+      const logger = { warn: vi.fn(), error: vi.fn() };
+      const onRollback = vi.fn();
+
+      const { result } = mountComposable<TestState>(key, {
+        initialState: INITIAL_STATE,
+        logger,
+        onRollback,
+      });
+
+      await waitFor(() => {
+        expect(result.isHydrating.value).toBe(false);
+      });
+
+      const originalTransaction = IDBDatabase.prototype.transaction;
+      const txSpy = vi
+        .spyOn(IDBDatabase.prototype, "transaction")
+        .mockImplementation(function (
+          this: IDBDatabase,
+          storeNames: string | Iterable<string>,
+          mode?: IDBTransactionMode,
+          options?: IDBTransactionOptions,
+        ): IDBTransaction {
+          const names = typeof storeNames === "string" ? [storeNames] : Array.from(storeNames);
+          if (mode === "readwrite" && names.includes("outbox")) {
+            throw new Error("Simulated persistence failure");
+          }
+          return originalTransaction.call(this, storeNames, mode, options);
+        });
+
+      try {
+        result.update((draft) => {
+          draft.count = 1;
+        });
+
+        await waitFor(() => {
+          expect(onRollback).toHaveBeenCalledTimes(1);
+        });
+
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.stringContaining("Persistence failed"),
+          expect.any(Error),
+        );
+      } finally {
+        txSpy.mockRestore();
+      }
+    });
+  });
+
   describe("Conflict Resolution & applyRemoteState", () => {
     it("should apply remote state with lastWriteWins strategy", async () => {
       const key = uniqueKey();

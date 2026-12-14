@@ -88,6 +88,8 @@ export function getOrCreateController<T extends Record<string, unknown>>(
       idField: options.idField,
       schemaVersion: options.schemaVersion,
       migrate: options.migrate,
+      onRollback: options.onRollback,
+      logger: options.logger,
     } as unknown as import("@syncraft-labs/core").SyncStoreConfig<T>);
 
     registry.set(key, store as unknown as SyncStore<never>);
@@ -100,8 +102,6 @@ export function getOrCreateController<T extends Record<string, unknown>>(
   if (!controller) {
     controller = new ReactStoreController<T>(registry, key, store, options);
     controllerRegistry.set(store, controller as ReactStoreController<any>);
-  } else {
-    controller.updateOptions(options);
   }
 
   return controller;
