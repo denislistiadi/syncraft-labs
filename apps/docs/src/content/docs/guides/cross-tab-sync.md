@@ -48,3 +48,15 @@ Tab 1                                     Tab 2
 - **Zero network calls:** Cross-tab sync uses pure browser inter-process communication. No network traffic is generated.
 - **Same origin requirement:** BroadcastChannel only broadcasts across tabs sharing the exact same protocol, domain, and port (Same-Origin Policy).
 - **Outbox draining:** Only the tab making the edit appends to the outbox queue. Secondary tabs receive the updated state snapshot so their local UI remains in sync without creating duplicate outbox entries.
+
+---
+
+## Purge and Logout Across Tabs
+
+`store.purge()` (also exposed as `purge()` from `useSync`) coordinates every open tab before deleting the database:
+
+1. The tab calling `purge()` closes its own IndexedDB connection and posts a `SYNCRAFT_PURGE_REQUEST` message.
+2. Other tabs on the same storage key close their connections, reset their in-memory snapshot to `undefined`, and notify state and outbox subscribers. Their UI clears immediately instead of showing stale data.
+3. Once every tab has released its connection, the database is deleted and the calling tab clears its own snapshot. A later `hydrate()` starts from the configured initial state.
+
+`clearOutbox()` is serialized with `set()`, `setServerState()`, and `purge()`, so acknowledgement cleanup cannot race a database deletion.

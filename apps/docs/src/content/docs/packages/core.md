@@ -53,7 +53,7 @@ Create a new store instance. Each store manages one slice of state identified by
 | `clearOutbox(ids)` | `(ids: readonly string[]) => Promise<void>` | Remove acknowledged entries by ID |
 | `getArchivedOutbox(limit?)` | `(limit?: number) => Promise<readonly ArchivedOutboxEntry<T>[]>` | Read the audit archive when `retainSyncedEntries` is enabled |
 | `clearArchivedOutbox(options?)` | `(options?: { olderThan?: number }) => Promise<number>` | Delete archived entries, optionally older than a Unix ms timestamp |
-| `purge()` | `() => Promise<void>` | Delete the IndexedDB database, clear the snapshot, and allow hydration again |
+| `purge()` | `() => Promise<void>` | Delete the IndexedDB database, notify other tabs to clear their snapshots, and allow hydration again |
 | `destroy()` | `() => void` | Close IndexedDB connection, clear listeners |
 | `isHydrating` | `boolean` (getter) | `true` until `hydrate()` completes |
 

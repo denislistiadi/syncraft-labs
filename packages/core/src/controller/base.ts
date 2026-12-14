@@ -468,6 +468,8 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
     this.lastSyncedBase = undefined;
     this.pendingCount = 0;
     this.initialFetchDone = false;
+    this.isHydrated = false;
+    this.hydrationError = null;
     this.notify();
   }
 

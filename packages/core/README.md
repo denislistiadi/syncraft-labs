@@ -149,7 +149,7 @@ await store.clearOutbox(applied);
 Read `getPendingCount()` or subscribe with `subscribeOutbox()` to expose queue status in the UI.
 
 ### Local Data Lifecycle
-Call `purge()` on logout or account switch. It deletes the IndexedDB database, clears the in-memory snapshot, and allows the store to hydrate again.
+Call `purge()` on logout or account switch. It asks other open tabs to clear their snapshots and close their IndexedDB connections, deletes the database, and allows the store to hydrate again.
 
 ```ts
 await store.purge();

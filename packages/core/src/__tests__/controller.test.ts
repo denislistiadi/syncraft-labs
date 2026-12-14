@@ -388,6 +388,29 @@ describe("BaseStoreController integration", () => {
       release();
     });
   });
+
+  describe("purge lifecycle", () => {
+    it("can hydrate the store and controller again after purge()", async () => {
+      controller = new TestStoreController(key, store, {});
+      await controller.ensureHydrated();
+
+      await store.set((draft) => {
+        draft.text = "Offline edit";
+      });
+      controller.hydrationError = new Error("stale hydration error");
+
+      await controller.purge();
+
+      expect(controller.hydrationError).toBeNull();
+      expect(controller.lastSyncedBase).toBeUndefined();
+      expect(controller.pendingCount).toBe(0);
+
+      const rehydrated = await controller.ensureHydrated();
+      expect(rehydrated).toEqual({ text: "Initial", count: 0 });
+      expect(store.getSnapshot()).toEqual({ text: "Initial", count: 0 });
+      expect(controller.error).toBeNull();
+    });
+  });
 });
 
 describe("BaseStoreController construction", () => {
