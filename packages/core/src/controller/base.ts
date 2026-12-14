@@ -107,7 +107,12 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
   registerConsumer(options: BaseControllerOptions<T>): () => void {
     this.subscribers++;
     this.updateOptions(options);
-    if (this.subscribers === 1 && this.latestOptions.pusher) {
+    if (
+      this.subscribers > 0 &&
+      this.latestOptions.pusher &&
+      this.syncTimeoutId === null &&
+      !this.syncInFlight
+    ) {
       this.scheduleNextSync(this.latestOptions.syncInterval ?? DEFAULT_SYNC_INTERVAL);
     }
     return () => {
@@ -120,7 +125,15 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
   }
 
   updateOptions(options: BaseControllerOptions<T>): void {
-    this.latestOptions = options;
+    // Consumers mount with different option subsets (a writer supplies the
+    // pusher, readers pass `{}` or a selector). Merge only defined values so a
+    // secondary consumer can never erase callbacks or handlers installed by
+    // the primary one.
+    const defined: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined) defined[key] = value;
+    }
+    this.latestOptions = { ...this.latestOptions, ...defined } as BaseControllerOptions<T>;
   }
 
   async ensureHydrated(fetcher?: () => Promise<T>): Promise<T | undefined> {

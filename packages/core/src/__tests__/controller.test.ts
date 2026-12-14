@@ -129,6 +129,53 @@ describe("BaseStoreController integration", () => {
     expect((controller.error as SyncraftError).source).toBe("sync");
   });
 
+  describe("consumer registration and option merging", () => {
+    it("keeps pusher and callbacks when another consumer passes partial options", () => {
+      const pusher = vi.fn(async () => []);
+      const logger = { warn: vi.fn(), error: vi.fn() };
+      controller = new TestStoreController(key, store, { pusher, logger });
+
+      controller.updateOptions({});
+
+      expect(controller.latestOptions.pusher).toBe(pusher);
+      expect(controller.latestOptions.logger).toBe(logger);
+
+      controller.updateOptions({ syncInterval: 123 });
+
+      expect(controller.latestOptions.syncInterval).toBe(123);
+      expect(controller.latestOptions.pusher).toBe(pusher);
+      expect(controller.latestOptions.logger).toBe(logger);
+    });
+
+    it("starts the sync loop when a later consumer is the first to provide a pusher", () => {
+      controller = new TestStoreController(key, store, { syncInterval: 1000 });
+      const releaseReader = controller.registerConsumer({});
+      const scheduleSpy = vi.spyOn(controller, "scheduleNextSync");
+      const pusher = vi.fn(async () => []);
+      const releaseWriter = controller.registerConsumer({ pusher, syncInterval: 1000 });
+
+      expect(scheduleSpy).toHaveBeenCalledTimes(1);
+      expect(scheduleSpy).toHaveBeenCalledWith(1000);
+
+      releaseWriter();
+      releaseReader();
+    });
+
+    it("keeps the pusher when a later consumer passes empty options", () => {
+      const pusher = vi.fn(async () => []);
+      controller = new TestStoreController(key, store, { pusher, syncInterval: 1000 });
+      const releaseWriter = controller.registerConsumer({ pusher, syncInterval: 1000 });
+      const scheduleSpy = vi.spyOn(controller, "scheduleNextSync");
+      const releaseReader = controller.registerConsumer({});
+
+      expect(controller.latestOptions.pusher).toBe(pusher);
+      expect(scheduleSpy).not.toHaveBeenCalled();
+
+      releaseReader();
+      releaseWriter();
+    });
+  });
+
   describe("push acknowledgements", () => {
     const registerSync = (options: BaseControllerOptions<AppState>): (() => void) => {
       const resolved = { syncInterval: 1_000_000, ...options };
