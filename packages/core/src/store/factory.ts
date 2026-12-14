@@ -74,6 +74,11 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
     return current.then(() => resolver);
   };
 
+  // set() invokes onOverflow while it owns the write lock, and the documented
+  // "forceFlush" callback calls clearOutbox(). That nested call must not wait
+  // on the lock it is already inside, so let it proceed directly.
+  let insideOverflowCallback = false;
+
   const store: SyncStore<T> = {
     async get(): Promise<T | undefined> {
       assertNotDestroyed();
@@ -123,7 +128,12 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
           inversePatches = producedInverse;
         }
         if (nextState === baseState) return;
-        await enforceOutboxLimit(currentDB, storageKey, ctx.maxOutboxSize, ctx.overflowStrategy, ctx.onOverflow, ctx.logger);
+        insideOverflowCallback = true;
+        try {
+          await enforceOutboxLimit(currentDB, storageKey, ctx.maxOutboxSize, ctx.overflowStrategy, ctx.onOverflow, ctx.logger);
+        } finally {
+          insideOverflowCallback = false;
+        }
         const previousState = baseState;
         ctx.memoryState = isDevMode() ? deepFreeze(nextState) : nextState;
         notifyListeners(ctx.memoryState);
@@ -200,13 +210,19 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
     },
     async clearOutbox(ids: readonly string[]): Promise<void> {
       assertNotDestroyed();
-      const currentDB = assertDB();
-      if (ctx.retainSyncedEntries) {
-        await archiveOutbox(currentDB, ids);
-      } else {
-        await clearOutboxStorage(currentDB, ids);
+      const release = insideOverflowCallback ? () => {} : await acquireLock();
+      try {
+        assertNotDestroyed();
+        const currentDB = assertDB();
+        if (ctx.retainSyncedEntries) {
+          await archiveOutbox(currentDB, ids);
+        } else {
+          await clearOutboxStorage(currentDB, ids);
+        }
+        notifyOutboxListeners();
+      } finally {
+        release();
       }
-      notifyOutboxListeners();
     },
     async compactOutbox(): Promise<readonly OutboxEntry<T>[]> {
       assertNotDestroyed();

@@ -381,6 +381,58 @@ describe("createSyncStore", () => {
 
       store.destroy();
     });
+
+    it("should serialize with a concurrent set() without losing either write", async () => {
+      const store = await createHydratedStore();
+
+      await store.set((draft) => {
+        draft.todos.push({ id: "1", text: "Entry 1", done: false });
+      });
+      const ids = (await store.getOutbox()).map((entry) => entry.id);
+
+      const [cleared, written] = await Promise.allSettled([
+        store.clearOutbox(ids),
+        store.set((draft) => {
+          draft.lastUpdated = 7;
+        }),
+      ]);
+
+      expect(cleared.status).toBe("fulfilled");
+      expect(written.status).toBe("fulfilled");
+      // The clear ran before the queued set, so only the new mutation remains.
+      expect(await store.getOutbox()).toHaveLength(1);
+      expect(store.getSnapshot()).toEqual({
+        todos: [{ id: "1", text: "Entry 1", done: false }],
+        lastUpdated: 7,
+      });
+
+      store.destroy();
+    });
+
+    it("should run after an in-flight purge() instead of touching the deleted database", async () => {
+      const logger = { warn: vi.fn(), error: vi.fn() };
+      const store = createSyncStore<TodoState>({
+        storageKey: uniqueKey(),
+        initialState: INITIAL_STATE,
+        logger,
+      });
+      await store.hydrate();
+      await store.set((draft) => {
+        draft.lastUpdated = 1;
+      });
+      const ids = (await store.getOutbox()).map((entry) => entry.id);
+
+      // purge() claims the write lock synchronously; clearOutbox() must wait
+      // for it and then fail through assertDB() instead of racing a closed
+      // IndexedDB connection.
+      const purgePromise = store.purge();
+      const clearResult = store.clearOutbox(ids);
+
+      await purgePromise;
+      await expect(clearResult).rejects.toThrow("database is not initialized");
+
+      store.destroy();
+    });
   });
 
   // ── retainSyncedEntries ─────────────────────────────────────
