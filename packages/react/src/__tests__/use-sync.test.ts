@@ -389,6 +389,125 @@ describe("useSync", () => {
     });
   });
 
+  describe("Adapter option forwarding", () => {
+    it("keeps syncing when a reader with empty options mounts after the writer", async () => {
+      const key = uniqueKey();
+      const pusher = vi.fn().mockResolvedValue(undefined);
+
+      const { result } = renderHook(
+        () => {
+          const writer = useSync<TestState>(key, {
+            initialState: INITIAL_STATE,
+            pusher,
+            syncInterval: 30,
+          });
+          const reader = useSync<TestState>(key, {});
+          return { writer, reader };
+        },
+        { wrapper: SyncraftProvider },
+      );
+
+      await waitFor(() => {
+        expect(result.current.writer.isHydrating).toBe(false);
+        expect(result.current.reader.isHydrating).toBe(false);
+      });
+
+      act(() => {
+        result.current.reader.update((draft) => {
+          draft.count = 1;
+        });
+      });
+
+      await waitFor(() => {
+        expect(pusher).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("starts syncing when a later component brings the pusher", async () => {
+      const key = uniqueKey();
+      const pusher = vi.fn().mockResolvedValue(undefined);
+
+      const { result } = renderHook(
+        () => {
+          const reader = useSync<TestState>(key, { initialState: INITIAL_STATE });
+          const writer = useSync<TestState>(key, { pusher, syncInterval: 30 });
+          return { reader, writer };
+        },
+        { wrapper: SyncraftProvider },
+      );
+
+      await waitFor(() => {
+        expect(result.current.reader.isHydrating).toBe(false);
+        expect(result.current.writer.isHydrating).toBe(false);
+      });
+
+      act(() => {
+        result.current.reader.update((draft) => {
+          draft.count = 1;
+        });
+      });
+
+      await waitFor(() => {
+        expect(pusher).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("forwards logger and onRollback from useSync options to the store", async () => {
+      const key = uniqueKey();
+      const logger = { warn: vi.fn(), error: vi.fn() };
+      const onRollback = vi.fn();
+
+      const { result } = renderHook(
+        () =>
+          useSync<TestState>(key, {
+            initialState: INITIAL_STATE,
+            logger,
+            onRollback,
+          }),
+        { wrapper: SyncraftProvider },
+      );
+
+      await waitFor(() => {
+        expect(result.current.isHydrating).toBe(false);
+      });
+
+      const originalTransaction = IDBDatabase.prototype.transaction;
+      const txSpy = vi
+        .spyOn(IDBDatabase.prototype, "transaction")
+        .mockImplementation(function (
+          this: IDBDatabase,
+          storeNames: string | Iterable<string>,
+          mode?: IDBTransactionMode,
+          options?: IDBTransactionOptions,
+        ): IDBTransaction {
+          const names = typeof storeNames === "string" ? [storeNames] : Array.from(storeNames);
+          if (mode === "readwrite" && names.includes("outbox")) {
+            throw new Error("Simulated persistence failure");
+          }
+          return originalTransaction.call(this, storeNames, mode, options);
+        });
+
+      try {
+        act(() => {
+          result.current.update((draft) => {
+            draft.count = 1;
+          });
+        });
+
+        await waitFor(() => {
+          expect(onRollback).toHaveBeenCalledTimes(1);
+        });
+
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.stringContaining("Persistence failed"),
+          expect.any(Error),
+        );
+      } finally {
+        txSpy.mockRestore();
+      }
+    });
+  });
+
   describe("Conflict Resolution & applyRemoteState", () => {
     it("should apply remote state with lastWriteWins strategy", async () => {
       const key = uniqueKey();
