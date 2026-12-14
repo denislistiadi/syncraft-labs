@@ -3,7 +3,8 @@ import { assertNoCycles, deepFreeze, isDevMode, validateStateShape } from "../gu
 export function createBroadcaster<T>(
   storageKey: string,
   setState: (s: T | undefined) => void,
-  notify: (s: T) => void,
+  notify: (s: T | undefined) => void,
+  onPurge?: () => void,
 ): BroadcastChannel | null {
   if (typeof BroadcastChannel === "undefined") return null;
   const channel = new BroadcastChannel(`syncraft-${storageKey}`);
@@ -16,7 +17,11 @@ export function createBroadcaster<T>(
       }
       const next = snapshot !== undefined && isDevMode() ? deepFreeze(snapshot) : snapshot;
       setState(next);
-      if (next !== undefined) notify(next);
+      // Forward `undefined` as well so a tab that logged out or purged clears
+      // the state exposed to its own UI instead of showing stale data.
+      notify(next);
+    } else if (event.data?.type === "SYNCRAFT_PURGE_REQUEST") {
+      onPurge?.();
     }
   };
   return channel;

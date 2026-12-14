@@ -1900,6 +1900,51 @@ describe("purge", () => {
     expect(resolved).toBe(true);
     store.destroy();
   });
+
+  it("notifies other tabs and releases their connection before deleting", async () => {
+    const key = uniqueKey();
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const config = { storageKey: key, initialState: INITIAL_STATE, logger };
+    const storeA = createSyncStore<TodoState>(config);
+    const storeB = createSyncStore<TodoState>(config);
+    await storeA.hydrate();
+    await storeB.hydrate();
+
+    await storeB.set((draft) => {
+      draft.lastUpdated = 42;
+      draft.todos.push({ id: "1", text: "Pending", done: false });
+    });
+
+    const listenerB = vi.fn();
+    storeB.subscribe(listenerB);
+
+    try {
+      // Before the cross-tab handshake the deletion waits forever on Tab B's
+      // open connection. A resolved purge proves both tabs released their DB.
+      const outcome = await Promise.race([
+        storeA.purge().then(() => "resolved" as const),
+        new Promise<"blocked">((resolve) => setTimeout(() => resolve("blocked"), 1000)),
+      ]);
+      expect(outcome).toBe("resolved");
+
+      await vi.waitFor(() => {
+        expect(storeB.getSnapshot()).toBeUndefined();
+      });
+      expect(listenerB).toHaveBeenCalledWith(undefined);
+      expect(storeB.isHydrating).toBe(true);
+
+      // A fresh instance must start from the initial state: Tab B's pending
+      // mutation did not survive the cross-tab deletion.
+      const reopened = createSyncStore<TodoState>(config);
+      await reopened.hydrate();
+      expect(reopened.getSnapshot()).toEqual(INITIAL_STATE);
+      expect(await reopened.getPendingCount()).toBe(0);
+      reopened.destroy();
+    } finally {
+      storeA.destroy();
+      storeB.destroy();
+    }
+  });
 });
 
 describe("schema migration", () => {

@@ -37,13 +37,26 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       notifyOutboxListeners();
     },
     (s) => notifyListeners(s),
+    handlePurgeRequest,
   );
 
-  function notifyListeners(state: T): void {
-    ctx.listeners.forEach((listener) => listener(state));
+  function notifyListeners(state: T | undefined): void {
+    ctx.listeners.forEach((listener) => listener(state as T));
   }
   function notifyOutboxListeners(): void {
     ctx.outboxListeners.forEach((listener) => listener());
+  }
+  function handlePurgeRequest(): void {
+    if (ctx.isDestroyed) return;
+    if (ctx.db !== null) {
+      closeDB(ctx.db);
+      ctx.db = null;
+    }
+    ctx.memoryState = undefined;
+    ctx.isHydrated = false;
+    ctx.hasWarnedPreHydration = false;
+    notifyListeners(undefined);
+    notifyOutboxListeners();
   }
   function assertNotDestroyed(): void {
     if (ctx.isDestroyed) throw new Error(`[Syncraft Labs] Store "${storageKey}" has been destroyed. Create a new store instance if you need to continue using this key.`);
@@ -324,6 +337,11 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
         if (ctx.db !== null) {
           closeDB(ctx.db);
           ctx.db = null;
+        }
+        // Other tabs keep their own IndexedDB connection open, which blocks
+        // deleteDB. Ask them to release it before deleting.
+        if (ctx.channel) {
+          ctx.channel.postMessage({ type: "SYNCRAFT_PURGE_REQUEST" });
         }
         await deleteSyncDB(storageKey);
         ctx.memoryState = undefined;
