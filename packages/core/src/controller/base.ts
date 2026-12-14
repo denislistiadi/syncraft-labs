@@ -84,8 +84,11 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
     this.storageKey = storageKey;
     this.store = store;
     this.latestOptions = initialOptions;
-    if (this.store.getSnapshot() !== undefined) {
-      this.lastSyncedBase = this.store.getSnapshot();
+    if (!this.store.isHydrating) {
+      const snapshot = this.store.getSnapshot();
+      if (snapshot !== undefined) {
+        this.lastSyncedBase = snapshot;
+      }
     }
     this.outboxUnsubscribe = this.store.subscribeOutbox(() => {
       void this.refreshPendingCount();

@@ -389,3 +389,21 @@ describe("BaseStoreController integration", () => {
     });
   });
 });
+
+describe("BaseStoreController construction", () => {
+  it("does not warn about getSnapshot() before hydrate()", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const key = `test-controller-unhydrated-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const unhydratedStore = createSyncStore<{ count: number }>({
+      storageKey: key,
+      initialState: { count: 0 },
+    });
+    const unhydratedController = new TestStoreController(key, unhydratedStore, {});
+
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining("before hydrate()"));
+
+    unhydratedController.destroy();
+    unhydratedStore.destroy();
+    warnSpy.mockRestore();
+  });
+});
