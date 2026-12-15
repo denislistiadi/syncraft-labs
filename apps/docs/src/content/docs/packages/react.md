@@ -130,7 +130,10 @@ Standard React hook for subscribing to a SyncStore.
 | `onSyncSuccess` | `() => void` | `undefined` | Fired when background sync succeeds |
 | `onSyncError` | `(error: Error) => void` | `undefined` | Fired when background sync fails |
 | `onRollback` | `(error: Error, previousState: T \| undefined) => void` | `undefined` | Fired when local persistence fails and optimistic state reverts |
+| `conflictStrategy` | `"lastWriteWins" \| "custom"` | `"lastWriteWins"` | Strategy when reconciling incoming remote state |
+| `resolver` | `ConflictResolver<T>` | `undefined` | Custom three-way merge function (required when `conflictStrategy` is `"custom"`) |
 | `onConflictResolved` | `(info: ConflictResolvedInfo) => void` | `undefined` | Fired when incoming remote state is reconciled |
+| `onQuotaExceeded` | `(info: QuotaExceededInfo) => void \| Promise<void>` | `undefined` | Callback invoked on storage quota exhaustion |
 | `logger` | `SyncraftLogger` | `console` | Injectable logger replacing hardcoded console calls |
 | `maxOutboxSize` | `number` | `1000` | Maximum outbox entries before overflow strategy triggers |
 | `overflowStrategy` | `"reject" \| "dropOldest" \| "forceFlush"` | `"reject"` | Behavior when `maxOutboxSize` is reached |
