@@ -55,6 +55,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
   private syncTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private retryCount = 0;
   private outboxUnsubscribe: (() => void) | null = null;
+  private purgeUnsubscribe: (() => void) | null = null;
 
   /** Number of mutations waiting in the outbox. */
   pendingCount = 0;
@@ -93,6 +94,39 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
     this.outboxUnsubscribe = this.store.subscribeOutbox(() => {
       void this.refreshPendingCount();
     });
+    this.purgeUnsubscribe =
+      this.store.subscribePurge?.(() => {
+        this.resetAfterPurge();
+      }) ?? null;
+  }
+
+  private resetAfterPurge(): void {
+    if (this.syncTimeoutId !== null) {
+      clearTimeout(this.syncTimeoutId);
+      this.syncTimeoutId = null;
+    }
+    this.isHydrated = false;
+    this.isHydrating = true;
+    this.isSyncing = false;
+    this.hydrationPromise = null;
+    this.hydrationError = null;
+    this.lastSyncedBase = undefined;
+    this.pendingCount = 0;
+    this.initialFetchDone = false;
+    this.error = null;
+    this.retryCount = 0;
+    this.notify();
+  }
+
+  private ensureSyncScheduled(): void {
+    if (
+      this.subscribers > 0 &&
+      this.latestOptions.pusher &&
+      this.syncTimeoutId === null &&
+      !this.syncInFlight
+    ) {
+      this.scheduleNextSync(this.latestOptions.syncInterval ?? DEFAULT_SYNC_INTERVAL);
+    }
   }
 
   private async refreshPendingCount(): Promise<void> {
@@ -110,14 +144,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
   registerConsumer(options: BaseControllerOptions<T>): () => void {
     this.subscribers++;
     this.updateOptions(options);
-    if (
-      this.subscribers > 0 &&
-      this.latestOptions.pusher &&
-      this.syncTimeoutId === null &&
-      !this.syncInFlight
-    ) {
-      this.scheduleNextSync(this.latestOptions.syncInterval ?? DEFAULT_SYNC_INTERVAL);
-    }
+    this.ensureSyncScheduled();
     return () => {
       this.subscribers = Math.max(0, this.subscribers - 1);
       if (this.subscribers === 0 && this.syncTimeoutId !== null) {
@@ -137,6 +164,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
       if (value !== undefined) defined[key] = value;
     }
     this.latestOptions = { ...this.latestOptions, ...defined } as BaseControllerOptions<T>;
+    this.ensureSyncScheduled();
   }
 
   async ensureHydrated(fetcher?: () => Promise<T>): Promise<T | undefined> {
@@ -179,6 +207,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
           this.initialFetchDone = true;
         }
         this.notify();
+        this.ensureSyncScheduled();
         return this.store.getSnapshot();
 
       } catch (err) {
@@ -236,6 +265,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
   }
 
   async runSyncLoop(): Promise<void> {
+    if (!this.isHydrated) return;
     if (this.subscribers === 0) return;
     if (this.syncInFlight) return;
     const pusher = this.latestOptions.pusher;
@@ -247,6 +277,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
     this.syncInFlight = true;
     try {
       const rawOutbox = await this.store.getOutbox(100);
+      if (!this.isHydrated) return;
       if (rawOutbox.length === 0) {
         this.retryCount = 0;
         this.scheduleNextSync(this.latestOptions.syncInterval ?? DEFAULT_SYNC_INTERVAL);
@@ -273,6 +304,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
       this.notify();
 
       const rawAcks = await pusher(pushedEntries);
+      if (!this.isHydrated) return;
       const acks = this.normalizeAcks(rawAcks, pushedEntries, originalIds, compaction);
 
       const removableIds = acks
@@ -280,6 +312,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
         .map((ack) => ack.id);
       if (removableIds.length > 0) {
         await this.store.clearOutbox(removableIds);
+        if (!this.isHydrated) return;
       }
 
       if (this.latestOptions.onPushResult) {
@@ -311,6 +344,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
       // the outbox has drained. A rejected or conflicting ack means the local
       // snapshot still contains unsynchronized edits.
       const remainingOutbox = await this.store.getOutbox();
+      if (!this.isHydrated) return;
       const allApplied = acks.every((ack) => ack.status === "applied");
       if (allApplied && remainingOutbox.length === 0) {
         this.lastSyncedBase = this.store.getSnapshot();
@@ -321,6 +355,7 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
       this.notify();
       this.scheduleNextSync(this.latestOptions.syncInterval ?? DEFAULT_SYNC_INTERVAL);
     } catch (syncErr) {
+      if (!this.isHydrated) return;
       const err = toSyncraftError(syncErr, "sync", true);
       this.error = err;
       this.isSyncing = false;
@@ -366,15 +401,28 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
   }
 
   update(updater: DraftUpdater<T>): void {
+    void this.applyUpdate(updater);
+  }
+
+  private async applyUpdate(updater: DraftUpdater<T>): Promise<void> {
+    if (!this.isHydrated) {
+      try {
+        await this.ensureHydrated();
+      } catch {
+        return;
+      }
+    }
     if (this.isHydrating) {
       const logger = this.latestOptions.logger ?? console;
       logger.warn("[Syncraft Labs] Cannot update while hydrating. Wait for hydration to complete.");
       return;
     }
-    this.store.set(updater).catch((err: unknown) => {
+    try {
+      await this.store.set(updater);
+    } catch (err: unknown) {
       this.error = toSyncraftError(err, "store", false);
       this.notify();
-    });
+    }
   }
 
   /**
@@ -385,6 +433,9 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
    * @param remote - The remote state to reconcile and apply.
    */
   async applyRemoteState(remote: T): Promise<void> {
+    if (!this.isHydrated) {
+      await this.ensureHydrated();
+    }
     const local = this.store.getSnapshot();
     if (local === undefined) {
       // Local state is not yet initialized; adopt remote directly
@@ -440,6 +491,9 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
       this.notify();
       throw err;
     }
+    if (!this.isHydrated) {
+      await this.ensureHydrated();
+    }
     this.isSyncing = true;
     this.notify();
     try {
@@ -465,12 +519,9 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
    */
   async purge(): Promise<void> {
     await this.store.purge();
-    this.lastSyncedBase = undefined;
-    this.pendingCount = 0;
-    this.initialFetchDone = false;
-    this.isHydrated = false;
-    this.hydrationError = null;
-    this.notify();
+    if (!this.store.subscribePurge) {
+      this.resetAfterPurge();
+    }
   }
 
   destroy(): void {
@@ -481,6 +532,10 @@ export abstract class BaseStoreController<T extends Record<string, unknown>> {
     if (this.outboxUnsubscribe !== null) {
       this.outboxUnsubscribe();
       this.outboxUnsubscribe = null;
+    }
+    if (this.purgeUnsubscribe !== null) {
+      this.purgeUnsubscribe();
+      this.purgeUnsubscribe = null;
     }
     this.listeners.clear();
   }
