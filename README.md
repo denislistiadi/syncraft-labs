@@ -91,6 +91,7 @@ function TodoApp() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(entries),
       });
+      if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
       const { results } = await response.json();
       return results; // OutboxAck[]
     },
@@ -199,6 +200,7 @@ const { data, update, isHydrating, isOffline } = useSync<TodoState>("todos", {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entries),
     });
+    if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
     const { results } = await response.json();
     return results; // OutboxAck[]
   },
