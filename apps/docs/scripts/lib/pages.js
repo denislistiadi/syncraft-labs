@@ -166,7 +166,7 @@ export const pages = [
     file: "reference/migration-09.md",
     slug: "reference/migration-09",
     title: "Migrating to 0.9",
-    desc: "Upgrade checklist for per-entry acknowledgements, compaction defaults, IndexedDB v5, schema migrations, and purge.",
+    desc: "Upgrade checklist for per-entry acknowledgements, compaction defaults, non-destructive IndexedDB v6 upgrade, schema migrations, and purge.",
   },
 ];
 
