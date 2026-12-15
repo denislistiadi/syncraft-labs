@@ -76,8 +76,38 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
 
   // set() invokes onOverflow while it owns the write lock, and the documented
   // "forceFlush" callback calls clearOutbox(). That nested call must not wait
-  // on the lock it is already inside, so let it proceed directly.
-  let insideOverflowCallback = false;
+  // on the lock it is already inside, so allow it only while the forceFlush
+  // callback runs. Every re-entrant clear is tracked so set() waits for it
+  // before verifying the limit and persisting the next state.
+  let forceFlushBypassActive = false;
+  const pendingForceFlushClears = new Set<Promise<void>>();
+
+  const runWithForceFlushBypass = async (
+    fn: () => void | Promise<void>,
+  ): Promise<void> => {
+    forceFlushBypassActive = true;
+    try {
+      await fn();
+    } finally {
+      // Close the bypass before waiting for tracked clears so external
+      // clearOutbox() calls made while settlement is pending still queue on
+      // the write lock.
+      forceFlushBypassActive = false;
+      await Promise.allSettled(Array.from(pendingForceFlushClears));
+    }
+  };
+
+  const clearOutboxStorageForIds = async (
+    currentDB: IDBPDatabase<unknown>,
+    ids: readonly string[],
+  ): Promise<void> => {
+    if (ctx.retainSyncedEntries) {
+      await archiveOutbox(currentDB, ids);
+    } else {
+      await clearOutboxStorage(currentDB, ids);
+    }
+    notifyOutboxListeners();
+  };
 
   const store: SyncStore<T> = {
     async get(): Promise<T | undefined> {
@@ -128,12 +158,15 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
           inversePatches = producedInverse;
         }
         if (nextState === baseState) return;
-        insideOverflowCallback = true;
-        try {
-          await enforceOutboxLimit(currentDB, storageKey, ctx.maxOutboxSize, ctx.overflowStrategy, ctx.onOverflow, ctx.logger);
-        } finally {
-          insideOverflowCallback = false;
-        }
+        await enforceOutboxLimit(
+          currentDB,
+          storageKey,
+          ctx.maxOutboxSize,
+          ctx.overflowStrategy,
+          ctx.onOverflow,
+          ctx.logger,
+          runWithForceFlushBypass,
+        );
         const previousState = baseState;
         ctx.memoryState = isDevMode() ? deepFreeze(nextState) : nextState;
         notifyListeners(ctx.memoryState);
@@ -210,16 +243,21 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
     },
     async clearOutbox(ids: readonly string[]): Promise<void> {
       assertNotDestroyed();
-      const release = insideOverflowCallback ? () => {} : await acquireLock();
+      if (forceFlushBypassActive) {
+        const operation = clearOutboxStorageForIds(assertDB(), ids);
+        pendingForceFlushClears.add(operation);
+        void operation.catch(() => {});
+        try {
+          await operation;
+        } finally {
+          pendingForceFlushClears.delete(operation);
+        }
+        return;
+      }
+      const release = await acquireLock();
       try {
         assertNotDestroyed();
-        const currentDB = assertDB();
-        if (ctx.retainSyncedEntries) {
-          await archiveOutbox(currentDB, ids);
-        } else {
-          await clearOutboxStorage(currentDB, ids);
-        }
-        notifyOutboxListeners();
+        await clearOutboxStorageForIds(assertDB(), ids);
       } finally {
         release();
       }
