@@ -42,9 +42,10 @@ function fallbackHash(input: string): string {
 /**
  * Deterministic idempotency key material.
  *
- * `compactOutbox()` assigns a fresh entry ID on every call, so the entry ID
- * cannot be used to deduplicate retries. The timestamp plus patches are stable
- * across tabs and retries.
+ * Compacted entries use deterministic IDs derived from their original outbox
+ * entry IDs, while single-entry compaction keeps the original ID. Hashing the
+ * timestamp plus patches identifies the pushed payload independently of entry
+ * IDs and stays stable across tabs and retries.
  */
 export async function sha256Hex(input: string): Promise<string> {
   try {
