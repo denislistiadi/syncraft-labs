@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Client } from "@libsql/client";
 import type { Hono } from "hono";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { createSeedBoard } from "../src/board/seed.js";
 import type { BoardState } from "../src/board/types.js";
 import { createDatabase } from "../src/db/client.js";
 import { migrateDatabase } from "../src/db/schema.js";
@@ -193,6 +194,26 @@ describe("POST /sync", () => {
     expect(response.status).toBe(400);
     const after = await getBoard(app, boardId);
     expect(after.version).toBe(before.version);
+  });
+});
+
+describe("createSeedBoard", () => {
+  it("uses the current clock for each freshly seeded board", () => {
+    const spy = vi.spyOn(Date, "now");
+    try {
+      spy.mockReturnValue(1_900_000_000_000);
+      const first = createSeedBoard();
+      expect(first.cards["offline-mode"]?.createdAt).toBe(1_900_000_000_000 - 6 * 60_000);
+
+      spy.mockReturnValue(1_900_000_123_456);
+      const second = createSeedBoard();
+      expect(second.cards["offline-mode"]?.createdAt).toBe(1_900_000_123_456 - 6 * 60_000);
+      expect(second.cards["offline-mode"]?.createdAt).not.toBe(
+        first.cards["offline-mode"]?.createdAt,
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
