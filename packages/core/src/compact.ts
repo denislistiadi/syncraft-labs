@@ -8,7 +8,6 @@
 import { applyPatches } from "./produce/index.js";
 import type { Patch } from "./produce/index.js";
 import type { OutboxEntry } from "./types/index.js";
-import { generateId } from "./utils/id.js";
 
 /**
  * Result of compacting an array of outbox entries.
@@ -98,6 +97,21 @@ function foldDroppedInverses(
   return { ...parentInverse, value };
 }
 
+function hashOriginalIds(source: string): string {
+  let first = 0x811c9dc5;
+  let second = 0x01000193;
+
+  for (let i = 0; i < source.length; i++) {
+    const code = source.charCodeAt(i);
+    first = Math.imul(first ^ code, 0x01000193) >>> 0;
+    second = Math.imul(second ^ (code + i), 0x01000193) >>> 0;
+  }
+
+  return `${first.toString(16).padStart(8, "0")}${second
+    .toString(16)
+    .padStart(8, "0")}`;
+}
+
 /**
  * Compact an array of outbox entries by merging consecutive mutations to the same path.
  *
@@ -110,6 +124,7 @@ function foldDroppedInverses(
  * - A root replacement (`path: []`) resets all prior path entries.
  * - Parent replacements supersede and fold prior child patches.
  * - Consecutive array `add`/`remove` operations at the same index are kept in order.
+ * - Multi-entry results use a deterministic ID derived from the original entry IDs.
  *
  * @template T - The state shape.
  * @param entries - Array of outbox entries to compact.
@@ -365,9 +380,12 @@ export function compactOutbox<T = unknown>(
   }
 
   const latestEntry = entries[entries.length - 1]!;
+  const compactedId = `compact-${originalIds.length}-${hashOriginalIds(
+    JSON.stringify(originalIds),
+  )}`;
 
   const compacted: OutboxEntry<T> = {
-    id: generateId(),
+    id: compactedId,
     timestamp: latestEntry.timestamp,
     patches: compactedPatches,
     inversePatches: compactedInversePatches,

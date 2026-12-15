@@ -380,6 +380,43 @@ describe("compactOutbox", () => {
     expect(applyPatches(state, compacted.inversePatches)).toEqual(base);
   });
 
+  it("generates a deterministic compacted id from original ids", () => {
+    type State = { count: number; name: string };
+
+    const entries: OutboxEntry<State>[] = [
+      {
+        id: "e1",
+        timestamp: 100,
+        patches: [{ op: "replace", path: ["count"], value: 1 }],
+        inversePatches: [{ op: "replace", path: ["count"], value: 0 }],
+      },
+      {
+        id: "e2",
+        timestamp: 200,
+        patches: [{ op: "replace", path: ["name"], value: "B" }],
+        inversePatches: [{ op: "replace", path: ["name"], value: "A" }],
+      },
+    ];
+
+    const first = compactOutbox(entries);
+    const second = compactOutbox(entries);
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(first!.compacted.id).toBe(second!.compacted.id);
+    expect(first!.compacted.id).toMatch(/^compact-2-[A-Za-z0-9_-]+$/);
+
+    const reordered = compactOutbox([entries[1]!, entries[0]!]);
+    expect(reordered).not.toBeNull();
+    expect(reordered!.compacted.id).not.toBe(first!.compacted.id);
+
+    const changed = compactOutbox([
+      entries[0]!,
+      { ...entries[1]!, id: "e2-changed" },
+    ]);
+    expect(changed).not.toBeNull();
+    expect(changed!.compacted.id).not.toBe(first!.compacted.id);
+  });
+
   it("keeps a removal when an existing property is removed, added, then removed again", () => {
     type State = { a?: number };
     const base: State = { a: 1 };
