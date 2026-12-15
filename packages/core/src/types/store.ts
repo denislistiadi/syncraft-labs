@@ -15,6 +15,12 @@ export interface SyncStore<T> {
    * cross-tab broadcasts).
    */
   subscribeOutbox(listener: () => void): Unsubscribe;
+  /**
+   * Subscribe to purge events, fired when this store or another tab purges
+   * the backing database. The store is left un-hydrated and must be hydrated
+   * again before further writes.
+   */
+  subscribePurge?(listener: () => void): Unsubscribe;
   clearOutbox(ids: readonly string[]): Promise<void>;
   compactOutbox(): Promise<readonly OutboxEntry<T>[]>;
   getArchivedOutbox(limit?: number): Promise<readonly ArchivedOutboxEntry<T>[]>;

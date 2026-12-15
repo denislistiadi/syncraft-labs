@@ -27,6 +27,9 @@ export interface StoreContext<T extends Record<string, unknown>> {
   channel: BroadcastChannel | null;
   getMonotonicTimestamp: () => number;
   writeMutex: Promise<void>;
+  purgeEpoch: number;
+  isPurging: boolean;
+  purgeListeners: Set<() => void>;
 }
 
 export function createStoreContext<T extends Record<string, unknown>>(
@@ -58,6 +61,9 @@ export function createStoreContext<T extends Record<string, unknown>>(
     channel: null,
     getMonotonicTimestamp,
     writeMutex: Promise.resolve(),
+    purgeEpoch: 0,
+    isPurging: false,
+    purgeListeners: new Set(),
   };
 }
 

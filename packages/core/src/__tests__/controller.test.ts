@@ -174,12 +174,27 @@ describe("BaseStoreController integration", () => {
       releaseReader();
       releaseWriter();
     });
+
+    it("starts the sync loop when updateOptions adds a pusher to an existing consumer", () => {
+      controller = new TestStoreController(key, store, { syncInterval: 1000 });
+      const release = controller.registerConsumer({});
+      const scheduleSpy = vi.spyOn(controller, "scheduleNextSync");
+      const pusher = vi.fn(async () => []);
+
+      controller.updateOptions({ pusher, syncInterval: 1000 });
+
+      expect(scheduleSpy).toHaveBeenCalledTimes(1);
+      expect(scheduleSpy).toHaveBeenCalledWith(1000);
+
+      release();
+    });
   });
 
   describe("push acknowledgements", () => {
-    const registerSync = (options: BaseControllerOptions<AppState>): (() => void) => {
+    const registerSync = async (options: BaseControllerOptions<AppState>): Promise<() => void> => {
       const resolved = { syncInterval: 1_000_000, ...options };
       controller = new TestStoreController(key, store, resolved);
+      await controller.ensureHydrated();
       return controller.registerConsumer(resolved);
     };
 
@@ -201,7 +216,7 @@ describe("BaseStoreController integration", () => {
         { id: entries[0]!.id, status: "applied" },
         { id: entries[1]!.id, status: "retry" },
       ]);
-      const release = registerSync({ pusher });
+      const release = await registerSync({ pusher });
       const baseBefore = controller.lastSyncedBase;
 
       await controller.runSyncLoop();
@@ -221,7 +236,7 @@ describe("BaseStoreController integration", () => {
       const pusher = vi.fn(async (): Promise<OutboxAck[]> => [
         { id: firstId, status: "applied" },
       ]);
-      const release = registerSync({ pusher });
+      const release = await registerSync({ pusher });
 
       await controller.runSyncLoop();
 
@@ -241,7 +256,7 @@ describe("BaseStoreController integration", () => {
       const pusher = vi.fn(async (): Promise<OutboxAck[]> => [
         { id: firstId, status: "rejected", error },
       ]);
-      const release = registerSync({ pusher, onPushResult });
+      const release = await registerSync({ pusher, onPushResult });
 
       await controller.runSyncLoop();
 
@@ -258,7 +273,7 @@ describe("BaseStoreController integration", () => {
       const pusher = vi.fn(async (entries: readonly { id: string }[]): Promise<OutboxAck[]> => [
         { id: entries[0]!.id, status: "applied" },
       ]);
-      const release = registerSync({ pusher, compaction: "merge", onPushResult });
+      const release = await registerSync({ pusher, compaction: "merge", onPushResult });
 
       await controller.runSyncLoop();
 
@@ -276,7 +291,7 @@ describe("BaseStoreController integration", () => {
       const pusher = vi.fn(async (entries: readonly { id: string }[]): Promise<OutboxAck[]> =>
         entries.map((entry) => ({ id: entry.id, status: "applied" as const })),
       );
-      const release = registerSync({ pusher });
+      const release = await registerSync({ pusher });
 
       await store.set((draft) => {
         draft.count = 7;
@@ -292,7 +307,7 @@ describe("BaseStoreController integration", () => {
       const pusher = vi.fn(async (entries: readonly { id: string }[]): Promise<OutboxAck[]> =>
         entries.map((entry) => ({ id: entry.id, status: "applied" as const })),
       );
-      const release = registerSync({ pusher });
+      const release = await registerSync({ pusher });
       expect(controller.pendingCount).toBe(0);
 
       await store.set((draft) => {
@@ -313,7 +328,7 @@ describe("BaseStoreController integration", () => {
       await seedTwoEntries();
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
       const pusher = vi.fn(async (): Promise<void> => {});
-      const release = registerSync({ pusher });
+      const release = await registerSync({ pusher });
 
       await controller.runSyncLoop();
 
@@ -328,7 +343,7 @@ describe("BaseStoreController integration", () => {
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
       const onPushResult = vi.fn();
       const pusher = vi.fn(async (): Promise<void> => {});
-      const release = registerSync({ pusher, compaction: "merge", onPushResult });
+      const release = await registerSync({ pusher, compaction: "merge", onPushResult });
 
       await controller.runSyncLoop();
 
@@ -347,7 +362,7 @@ describe("BaseStoreController integration", () => {
         const pusher = vi.fn(async (entries: readonly { id: string }[]): Promise<OutboxAck[]> => [
           { id: entries[0]!.id, status },
         ]);
-        const release = registerSync({ pusher });
+        const release = await registerSync({ pusher });
         const baseBefore = controller.lastSyncedBase;
 
         await store.set((draft) => {
@@ -373,7 +388,7 @@ describe("BaseStoreController integration", () => {
       const pusher = vi.fn(async (): Promise<void> => {
         throw syncError;
       });
-      const release = registerSync({ pusher, logger });
+      const release = await registerSync({ pusher, logger });
       const scheduleSpy = vi.spyOn(controller, "scheduleNextSync");
 
       await controller.runSyncLoop();
@@ -409,6 +424,251 @@ describe("BaseStoreController integration", () => {
       expect(rehydrated).toEqual({ text: "Initial", count: 0 });
       expect(store.getSnapshot()).toEqual({ text: "Initial", count: 0 });
       expect(controller.error).toBeNull();
+    });
+
+    it("resets lifecycle state and cancels the sync timer on local purge()", async () => {
+      const pusher = vi.fn(async () => []);
+      controller = new TestStoreController(key, store, {
+        pusher,
+        syncInterval: 150,
+      });
+      await controller.ensureHydrated();
+      const release = controller.registerConsumer({ pusher, syncInterval: 150 });
+      controller.error = new Error("stale error");
+      controller.pendingCount = 3;
+      controller.hydrationError = new Error("stale hydration error");
+      controller.lastSyncedBase = { text: "stale base", count: 1 };
+      const notifyBefore = controller.notifyCount;
+
+      try {
+        await controller.purge();
+
+        expect(controller.error).toBeNull();
+        expect(controller.pendingCount).toBe(0);
+        expect(controller.hydrationError).toBeNull();
+        expect(controller.lastSyncedBase).toBeUndefined();
+        expect(controller.notifyCount).toBeGreaterThan(notifyBefore);
+
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(pusher).not.toHaveBeenCalled();
+        expect(controller.error).toBeNull();
+      } finally {
+        release();
+      }
+    });
+
+    it("is notified on remote purge, cancels the timer, and does not rehydrate automatically", async () => {
+      const sharedKey = `test-controller-remote-purge-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const config = {
+        storageKey: sharedKey,
+        initialState: { text: "Initial", count: 0 },
+      };
+      const storeA = createSyncStore<AppState>(config);
+      const storeB = createSyncStore<AppState>(config);
+      await storeA.hydrate();
+      await storeB.hydrate();
+
+      const pusher = vi.fn(async () => []);
+      controller = new TestStoreController(sharedKey, storeB, {
+        pusher,
+        syncInterval: 150,
+      });
+      await controller.ensureHydrated();
+      const release = controller.registerConsumer({ pusher, syncInterval: 150 });
+      controller.error = new Error("stale error");
+      controller.pendingCount = 4;
+      controller.hydrationError = new Error("stale hydration error");
+      controller.lastSyncedBase = { text: "stale base", count: 1 };
+      const ensureSpy = vi.spyOn(controller, "ensureHydrated");
+      const notifyBefore = controller.notifyCount;
+
+      try {
+        await storeA.purge();
+        await vi.waitFor(() => {
+          expect(controller.error).toBeNull();
+          expect(controller.pendingCount).toBe(0);
+          expect(controller.hydrationError).toBeNull();
+          expect(controller.lastSyncedBase).toBeUndefined();
+        });
+
+        expect(controller.notifyCount).toBeGreaterThan(notifyBefore);
+        expect(ensureSpy).not.toHaveBeenCalled();
+        expect(storeB.getSnapshot()).toBeUndefined();
+
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(pusher).not.toHaveBeenCalled();
+        expect(controller.error).toBeNull();
+      } finally {
+        release();
+        storeA.destroy();
+        storeB.destroy();
+      }
+    });
+
+    it("rehydrates before update() after a remote purge", async () => {
+      const sharedKey = `test-controller-remote-update-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const config = {
+        storageKey: sharedKey,
+        initialState: { text: "Initial", count: 0 },
+      };
+      const storeA = createSyncStore<AppState>(config);
+      const storeB = createSyncStore<AppState>(config);
+      await storeA.hydrate();
+      await storeB.hydrate();
+
+      controller = new TestStoreController(sharedKey, storeB, {});
+      await controller.ensureHydrated();
+
+      try {
+        await storeA.purge();
+        await vi.waitFor(() => {
+          expect(storeB.getSnapshot()).toBeUndefined();
+        });
+
+        controller.update((draft) => {
+          draft.text = "After purge";
+          draft.count = 9;
+        });
+
+        await vi.waitFor(() => {
+          expect(storeB.getSnapshot()).toEqual({ text: "After purge", count: 9 });
+        });
+        expect(controller.error).toBeNull();
+      } finally {
+        storeA.destroy();
+        storeB.destroy();
+      }
+    });
+
+    it("rehydrates before refetch() after a remote purge", async () => {
+      const sharedKey = `test-controller-remote-refetch-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const config = {
+        storageKey: sharedKey,
+        initialState: { text: "Initial", count: 0 },
+      };
+      const storeA = createSyncStore<AppState>(config);
+      const storeB = createSyncStore<AppState>(config);
+      await storeA.hydrate();
+      await storeB.hydrate();
+
+      const fetcher = vi.fn(async () => ({ text: "Fetched", count: 7 }));
+      controller = new TestStoreController(sharedKey, storeB, { fetcher });
+      await controller.ensureHydrated();
+
+      try {
+        await storeA.purge();
+        await vi.waitFor(() => {
+          expect(storeB.getSnapshot()).toBeUndefined();
+        });
+
+        await controller.refetch();
+
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(storeB.getSnapshot()).toEqual({ text: "Fetched", count: 7 });
+        expect(controller.lastSyncedBase).toEqual({ text: "Fetched", count: 7 });
+      } finally {
+        storeA.destroy();
+        storeB.destroy();
+      }
+    });
+
+    it("rehydrates before applyRemoteState() after a remote purge", async () => {
+      const sharedKey = `test-controller-remote-apply-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const config = {
+        storageKey: sharedKey,
+        initialState: { text: "Initial", count: 0 },
+      };
+      const storeA = createSyncStore<AppState>(config);
+      const storeB = createSyncStore<AppState>(config);
+      await storeA.hydrate();
+      await storeB.hydrate();
+
+      controller = new TestStoreController(sharedKey, storeB, {});
+      await controller.ensureHydrated();
+
+      try {
+        await storeA.purge();
+        await vi.waitFor(() => {
+          expect(storeB.getSnapshot()).toBeUndefined();
+        });
+
+        await controller.applyRemoteState({ text: "Remote", count: 3 });
+
+        expect(storeB.getSnapshot()).toEqual({ text: "Remote", count: 3 });
+        expect(controller.lastSyncedBase).toEqual({ text: "Remote", count: 3 });
+      } finally {
+        storeA.destroy();
+        storeB.destroy();
+      }
+    });
+
+    it("resumes background sync after purge() followed by update() without remounting", async () => {
+      const localKey = `test-controller-resume-sync-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const localStore = createSyncStore<AppState>({
+        storageKey: localKey,
+        initialState: { text: "Initial", count: 0 },
+      });
+      const pusher = vi.fn(async (entries: readonly { id: string }[]) =>
+        entries.map((entry) => ({ id: entry.id, status: "applied" as const })),
+      );
+      controller = new TestStoreController(localKey, localStore, {
+        pusher,
+        syncInterval: 20,
+      });
+      await controller.ensureHydrated();
+      const release = controller.registerConsumer({ pusher, syncInterval: 20 });
+
+      try {
+        await controller.purge();
+        expect(localStore.getSnapshot()).toBeUndefined();
+
+        controller.update((draft) => {
+          draft.count = 1;
+        });
+
+        await vi.waitFor(() => {
+          expect(localStore.getSnapshot()?.count).toBe(1);
+        });
+        await vi.waitFor(
+          () => {
+            expect(pusher).toHaveBeenCalled();
+          },
+          { timeout: 2000 },
+        );
+        await vi.waitFor(() => {
+          expect(controller.pendingCount).toBe(0);
+        });
+      } finally {
+        release();
+        localStore.destroy();
+      }
+    });
+
+    it("does not run the sync loop before the controller has hydrated", async () => {
+      const localKey = `test-controller-unhydrated-sync-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const unhydratedStore = createSyncStore<AppState>({
+        storageKey: localKey,
+        initialState: { text: "Initial", count: 0 },
+      });
+      const pusher = vi.fn(async () => []);
+      controller = new TestStoreController(localKey, unhydratedStore, {
+        pusher,
+        syncInterval: 1_000_000,
+      });
+      const release = controller.registerConsumer({
+        pusher,
+        syncInterval: 1_000_000,
+      });
+
+      try {
+        await controller.runSyncLoop();
+
+        expect(pusher).not.toHaveBeenCalled();
+        expect(controller.error).toBeNull();
+      } finally {
+        release();
+        unhydratedStore.destroy();
+      }
     });
   });
 });

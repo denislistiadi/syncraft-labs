@@ -24,6 +24,7 @@ import {
 } from "../storage/db.js";
 import { isEncryptedPayload } from "../crypto/index.js";
 import * as persistence from "../store/persistence.js";
+import * as storage from "../storage.js";
 import { readArchivedOutbox, readOutbox } from "../storage/outbox.js";
 
 // ─────────────────────────────────────────────────────────────
@@ -53,6 +54,17 @@ let testCounter = 0;
 function uniqueKey(): string {
   testCounter += 1;
   return `test-store-${testCounter}-${Date.now()}`;
+}
+
+/** Deferred promise helper for deterministic ordering in race tests. */
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 /** Create a store, hydrate it, and return it ready to use. */
@@ -1530,6 +1542,194 @@ describe("createSyncStore", () => {
 
       store.destroy();
     });
+
+    it("awaits fire-and-forget clearOutbox calls from forceFlush onOverflow before persisting", async () => {
+      const storageKey = uniqueKey();
+      let storeHandle: SyncStore<TodoState> | null = null;
+      let pendingIds: string[] = [];
+      const clearGate = deferred<void>();
+      const originalClear = storage.clearOutbox;
+      const clearSpy = vi.spyOn(storage, "clearOutbox").mockImplementation(async (db, ids) => {
+        await clearGate.promise;
+        return originalClear(db, ids);
+      });
+
+      try {
+        const store = createSyncStore<TodoState>({
+          storageKey,
+          initialState: INITIAL_STATE,
+          maxOutboxSize: 2,
+          overflowStrategy: "forceFlush",
+          onOverflow: () => {
+            void storeHandle?.clearOutbox(pendingIds);
+          },
+        });
+        storeHandle = store;
+        await store.hydrate();
+        await store.set((draft) => {
+          draft.lastUpdated = 1;
+        });
+        await store.set((draft) => {
+          draft.lastUpdated = 2;
+        });
+        pendingIds = (await store.getOutbox()).map((entry) => entry.id);
+
+        const setPromise = store.set((draft) => {
+          draft.lastUpdated = 3;
+        });
+
+        await vi.waitFor(() => {
+          expect(clearSpy).toHaveBeenCalledTimes(1);
+        });
+
+        let settled = false;
+        void setPromise.then(
+          () => {
+            settled = true;
+          },
+          () => {
+            settled = true;
+          },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(settled).toBe(false);
+
+        clearGate.resolve();
+        await setPromise;
+
+        expect(store.getSnapshot()?.lastUpdated).toBe(3);
+        const outbox = await store.getOutbox();
+        expect(outbox).toHaveLength(1);
+        expect(outbox[0]!.patches[0]).toEqual({
+          op: "replace",
+          path: ["lastUpdated"],
+          value: 3,
+        });
+        store.destroy();
+      } finally {
+        clearSpy.mockRestore();
+      }
+    });
+
+    it("does not bypass the write lock for clearOutbox calls outside the forceFlush callback", async () => {
+      const storageKey = uniqueKey();
+      let storeHandle: SyncStore<TodoState> | null = null;
+      const countGate = deferred<number>();
+      const persistGate = deferred<void>();
+
+      const store = createSyncStore<TodoState>({
+        storageKey,
+        initialState: INITIAL_STATE,
+        maxOutboxSize: 1,
+        overflowStrategy: "forceFlush",
+        onOverflow: async () => {
+          if (!storeHandle) return;
+          const entries = await storeHandle.getOutbox();
+          await storeHandle.clearOutbox(entries.map((entry) => entry.id));
+        },
+      });
+      storeHandle = store;
+      await store.hydrate();
+      await store.set((draft) => {
+        draft.lastUpdated = 1;
+      });
+      const ids = (await store.getOutbox()).map((entry) => entry.id);
+      const countSpy = vi
+        .spyOn(storage, "countOutbox")
+        .mockImplementationOnce(() => countGate.promise);
+      const persistSpy = vi
+        .spyOn(persistence, "persistState")
+        .mockImplementationOnce(() => persistGate.promise);
+
+      try {
+        const setPromise = store.set((draft) => {
+          draft.lastUpdated = 2;
+        });
+        await vi.waitFor(() => {
+          expect(countSpy).toHaveBeenCalledTimes(1);
+        });
+
+        let externalClearSettled = false;
+        const externalClear = store.clearOutbox(ids).then(() => {
+          externalClearSettled = true;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(externalClearSettled).toBe(false);
+
+        countGate.resolve(1);
+        await vi.waitFor(() => {
+          expect(persistSpy).toHaveBeenCalledTimes(1);
+        });
+        expect(externalClearSettled).toBe(false);
+
+        persistGate.resolve();
+        await setPromise;
+        await externalClear;
+        expect(externalClearSettled).toBe(true);
+      } finally {
+        countSpy.mockRestore();
+        persistSpy.mockRestore();
+        store.destroy();
+      }
+    });
+
+    it("closes the forceFlush bypass before awaiting pending clearOutbox calls", async () => {
+      const storageKey = uniqueKey();
+      let storeHandle: SyncStore<TodoState> | null = null;
+      let pendingIds: string[] = [];
+      const clearGate = deferred<void>();
+      const store = createSyncStore<TodoState>({
+        storageKey,
+        initialState: INITIAL_STATE,
+        maxOutboxSize: 1,
+        overflowStrategy: "forceFlush",
+        onOverflow: () => {
+          if (!storeHandle) return;
+          void storeHandle.clearOutbox(pendingIds);
+        },
+      });
+      storeHandle = store;
+      await store.hydrate();
+      await store.set((draft) => {
+        draft.lastUpdated = 1;
+      });
+      pendingIds = (await store.getOutbox()).map((entry) => entry.id);
+
+      const originalClear = storage.clearOutbox;
+      const clearSpy = vi.spyOn(storage, "clearOutbox").mockImplementation(async (db, ids) => {
+        await clearGate.promise;
+        return originalClear(db, ids);
+      });
+
+      try {
+        const setPromise = store.set((draft) => {
+          draft.lastUpdated = 2;
+        });
+        await vi.waitFor(() => {
+          expect(clearSpy).toHaveBeenCalledTimes(1);
+        });
+
+        let externalClearSettled = false;
+        const externalClear = store.clearOutbox(pendingIds).then(() => {
+          externalClearSettled = true;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        // The callback has returned and the wrapper is awaiting the tracked
+        // clear, so an external clear must queue on the write lock instead of
+        // joining the forceFlush bypass.
+        expect(clearSpy).toHaveBeenCalledTimes(1);
+        expect(externalClearSettled).toBe(false);
+
+        clearGate.resolve();
+        await setPromise;
+        await externalClear;
+        expect(clearSpy).toHaveBeenCalledTimes(2);
+        expect(externalClearSettled).toBe(true);
+      } finally {
+        clearSpy.mockRestore();
+        store.destroy();
+      }
+    });
   });
 
   // ── Map & Set support ──────────────────────────────────────
@@ -1995,6 +2195,245 @@ describe("purge", () => {
     } finally {
       storeA.destroy();
       storeB.destroy();
+    }
+  });
+});
+
+describe("purge race safety", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("does not roll back, notify, broadcast, or invoke onRollback when a remote purge lands during a failing set()", async () => {
+    const key = uniqueKey();
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const onRollback = vi.fn();
+    const config = { storageKey: key, initialState: INITIAL_STATE, logger, onRollback };
+    const storeA = createSyncStore<TodoState>(config);
+    const storeB = createSyncStore<TodoState>(config);
+    await storeA.hydrate();
+    await storeB.hydrate();
+
+    const listenerA = vi.fn();
+    storeA.subscribe(listenerA);
+
+    const observer = new BroadcastChannel(`syncraft-${key}`);
+    const stateUpdates: unknown[] = [];
+    observer.onmessage = (event) => {
+      if (event.data?.type === "SYNCRAFT_STATE_UPDATE" && event.data.snapshot !== undefined) {
+        stateUpdates.push(event.data.snapshot);
+      }
+    };
+
+    const writeGate = deferred<void>();
+    const persistSpy = vi
+      .spyOn(persistence, "persistState")
+      .mockImplementationOnce(() => writeGate.promise);
+
+    try {
+      const setPromise = storeA.set((draft) => {
+        draft.lastUpdated = 5;
+      });
+      await vi.waitFor(() => {
+        expect(persistSpy).toHaveBeenCalledTimes(1);
+      });
+
+      await storeB.purge();
+      await vi.waitFor(() => {
+        expect(storeA.getSnapshot()).toBeUndefined();
+      });
+
+      listenerA.mockClear();
+      stateUpdates.length = 0;
+
+      writeGate.reject(new Error("write aborted after purge"));
+      await expect(setPromise).rejects.toThrow("write aborted after purge");
+
+      expect(storeA.getSnapshot()).toBeUndefined();
+      expect(listenerA).not.toHaveBeenCalled();
+      expect(onRollback).not.toHaveBeenCalled();
+      expect(stateUpdates).toEqual([]);
+      expect(logger.error).not.toHaveBeenCalledWith(
+        expect.stringContaining("rolled back"),
+        expect.any(Error),
+      );
+    } finally {
+      observer.close();
+      storeA.destroy();
+      storeB.destroy();
+    }
+  });
+
+  it("discards an in-flight write when a remote purge lands before the optimistic update", async () => {
+    const key = uniqueKey();
+    const config = { storageKey: key, initialState: INITIAL_STATE };
+    const storeA = createSyncStore<TodoState>(config);
+    const storeB = createSyncStore<TodoState>(config);
+    await storeA.hydrate();
+    await storeB.hydrate();
+
+    const listenerA = vi.fn();
+    storeA.subscribe(listenerA);
+    const observer = new BroadcastChannel(`syncraft-${key}`);
+    const stateUpdates: unknown[] = [];
+    observer.onmessage = (event) => {
+      if (event.data?.type === "SYNCRAFT_STATE_UPDATE" && event.data.snapshot !== undefined) {
+        stateUpdates.push(event.data.snapshot);
+      }
+    };
+
+    const countGate = deferred<number>();
+    const countSpy = vi
+      .spyOn(storage, "countOutbox")
+      .mockImplementationOnce(() => countGate.promise);
+    const persistSpy = vi.spyOn(persistence, "persistState");
+
+    try {
+      const setPromise = storeA.set((draft) => {
+        draft.lastUpdated = 5;
+      });
+      await vi.waitFor(() => {
+        expect(countSpy).toHaveBeenCalledTimes(1);
+      });
+
+      await storeB.purge();
+      await vi.waitFor(() => {
+        expect(storeA.getSnapshot()).toBeUndefined();
+      });
+
+      listenerA.mockClear();
+      stateUpdates.length = 0;
+
+      countGate.resolve(0);
+      const outcome = await setPromise.then(
+        () => "resolved" as const,
+        () => "rejected" as const,
+      );
+
+      expect(outcome).toBe("resolved");
+      expect(storeA.getSnapshot()).toBeUndefined();
+      expect(persistSpy).not.toHaveBeenCalled();
+      expect(listenerA).not.toHaveBeenCalled();
+      expect(stateUpdates).toEqual([]);
+    } finally {
+      observer.close();
+      storeA.destroy();
+      storeB.destroy();
+    }
+  });
+
+  it("keeps memory cleared when persistState resolves after a remote purge", async () => {
+    const key = uniqueKey();
+    const config = { storageKey: key, initialState: INITIAL_STATE };
+    const storeA = createSyncStore<TodoState>(config);
+    const storeB = createSyncStore<TodoState>(config);
+    await storeA.hydrate();
+    await storeB.hydrate();
+
+    const listenerA = vi.fn();
+    storeA.subscribe(listenerA);
+    const writeGate = deferred<void>();
+    const persistSpy = vi
+      .spyOn(persistence, "persistState")
+      .mockImplementationOnce(() => writeGate.promise);
+
+    try {
+      const setPromise = storeA.set((draft) => {
+        draft.lastUpdated = 5;
+      });
+      await vi.waitFor(() => {
+        expect(persistSpy).toHaveBeenCalledTimes(1);
+      });
+
+      await storeB.purge();
+      await vi.waitFor(() => {
+        expect(storeA.getSnapshot()).toBeUndefined();
+      });
+
+      listenerA.mockClear();
+      writeGate.resolve();
+      await setPromise;
+
+      expect(storeA.getSnapshot()).toBeUndefined();
+      expect(listenerA).not.toHaveBeenCalled();
+    } finally {
+      storeA.destroy();
+      storeB.destroy();
+    }
+  });
+
+  it("does not resurrect memory when setServerState resolves after a remote purge", async () => {
+    const key = uniqueKey();
+    const config = { storageKey: key, initialState: INITIAL_STATE };
+    const storeA = createSyncStore<TodoState>(config);
+    const storeB = createSyncStore<TodoState>(config);
+    await storeA.hydrate();
+    await storeB.hydrate();
+
+    const listenerA = vi.fn();
+    storeA.subscribe(listenerA);
+    const writeGate = deferred<void>();
+    const persistSpy = vi
+      .spyOn(persistence, "persistState")
+      .mockImplementationOnce(() => writeGate.promise);
+
+    try {
+      const writePromise = storeA.setServerState({ todos: [], lastUpdated: 42 });
+      await vi.waitFor(() => {
+        expect(persistSpy).toHaveBeenCalledTimes(1);
+      });
+
+      await storeB.purge();
+      await vi.waitFor(() => {
+        expect(storeA.getSnapshot()).toBeUndefined();
+      });
+
+      listenerA.mockClear();
+      writeGate.resolve();
+      await writePromise;
+
+      expect(storeA.getSnapshot()).toBeUndefined();
+      expect(listenerA).not.toHaveBeenCalled();
+    } finally {
+      storeA.destroy();
+      storeB.destroy();
+    }
+  });
+
+  it("ignores incoming state updates while a purge is in progress", async () => {
+    const key = uniqueKey();
+    const store = createSyncStore<TodoState>({
+      storageKey: key,
+      initialState: INITIAL_STATE,
+    });
+    await store.hydrate();
+    await store.set((draft) => {
+      draft.lastUpdated = 1;
+    });
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    // Hold an extra connection so deleteDB() stays blocked while the purge
+    // window is open and cross-tab updates can arrive.
+    const blocker = await openDB(`${DB_PREFIX}${key}`, DB_VERSION);
+    const sender = new BroadcastChannel(`syncraft-${key}`);
+    const purgePromise = store.purge();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      listener.mockClear();
+      sender.postMessage({
+        type: "SYNCRAFT_STATE_UPDATE",
+        snapshot: { todos: [], lastUpdated: 999 },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(store.getSnapshot()).toEqual({ todos: [], lastUpdated: 1 });
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      blocker.close();
+      await purgePromise;
+      sender.close();
+      store.destroy();
     }
   });
 });

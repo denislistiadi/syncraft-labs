@@ -158,9 +158,11 @@ Standard React hook for subscribing to a SyncStore.
 | `purge` | `() => Promise<void>` | Delete local data and reset the merge base. Use on logout or account switch |
 | `destroyStore` | `() => void` | Destroy the store for this key |
 
-### `useSyncSuspense<T>(key, options): UseSyncReturn<T>`
+### `useSyncSuspense<T, R = T>(key, options): Omit<UseSyncReturn<T, R>, "data" | "isHydrating"> & { data: R }`
 
 React Suspense-compatible version of `useSync`. Suspends component rendering while the store hydrates from IndexedDB or initial `fetcher` is executing.
+
+Unlike `useSync`, the returned object exposes `data` as non-optional and omits `isHydrating` because the component suspends until hydration completes.
 
 ```tsx
 <React.Suspense fallback={<Skeleton />}>

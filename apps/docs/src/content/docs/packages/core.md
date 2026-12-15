@@ -49,6 +49,7 @@ Create a new store instance. Each store manages one slice of state identified by
 | `getOutbox(limit?)` | `(limit?: number) => Promise<readonly OutboxEntry<T>[]>` | Read pending mutations, oldest first |
 | `getPendingCount()` | `() => Promise<number>` | Number of mutations waiting in the outbox |
 | `subscribeOutbox(listener)` | `(listener: () => void) => Unsubscribe` | Notified on local writes, acknowledgements, purge, and cross-tab broadcasts |
+| `subscribePurge?(listener)` | `(listener: () => void) => Unsubscribe` | Optional listener notified after a local or cross-tab purge clears the store |
 | `compactOutbox()` | `() => Promise<readonly OutboxEntry<T>[]>` | Return compacted view of outbox entries with rollback-safe inverses and deterministic IDs |
 | `clearOutbox(ids)` | `(ids: readonly string[]) => Promise<void>` | Remove acknowledged entries by ID |
 | `getArchivedOutbox(limit?)` | `(limit?: number) => Promise<readonly ArchivedOutboxEntry<T>[]>` | Read the audit archive when `retainSyncedEntries` is enabled |

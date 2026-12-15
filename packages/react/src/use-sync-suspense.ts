@@ -63,8 +63,10 @@ export function useSyncSuspense<T extends Record<string, unknown>, R = T>(
     );
   }
 
+  const { isHydrating: _isHydrating, ...rest } = result;
+
   return {
-    ...result,
+    ...rest,
     data: result.data as R,
   };
 }

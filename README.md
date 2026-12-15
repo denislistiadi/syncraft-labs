@@ -134,7 +134,7 @@ export function App() {
 
 #### React Suspense
 
-If you are using React Suspense, you can use `useSyncSuspense`. It throws a promise during hydration and ensures `data` is returned without the need for manual `isHydrating` checks:
+If you are using React Suspense, you can use `useSyncSuspense`. It throws a promise during hydration, exposes `data` as non-optional, and omits `isHydrating` from the returned object:
 
 ```tsx
 import { Suspense } from "react";
@@ -326,7 +326,7 @@ store.destroy();
 | `SyncStoreConfig<T>` | Type | Config: `storageKey`, `initialState?`, `onRollback?`, `maxOutboxSize?`, `overflowStrategy?` (`"reject"` \| `"dropOldest"` \| `"forceFlush"`), `onOverflow?`, `storageMode?` (`"document"` \| `"collection"`), `idField?`, `encryptionKey?`, `retainSyncedEntries?`, `schemaVersion?`, `migrate?` |
 | `OutboxOverflowStrategy` | Type | Strategy enum: `"reject"` \| `"dropOldest"` \| `"forceFlush"` |
 | `OutboxOverflowInfo` | Type | Event details: `storageKey`, `outboxSize`, `maxOutboxSize`, `strategy` |
-| `SyncStore<T>` | Type | Store interface: `get`, `set`, `setServerState`, `getSnapshot`, `subscribe`, `hydrate`, `getOutbox`, `getPendingCount`, `subscribeOutbox`, `compactOutbox`, `clearOutbox`, `purge`, `destroy` |
+| `SyncStore<T>` | Type | Store interface: `get`, `set`, `setServerState`, `getSnapshot`, `subscribe`, `hydrate`, `getOutbox`, `getPendingCount`, `subscribeOutbox`, `subscribePurge?`, `compactOutbox`, `clearOutbox`, `purge`, `destroy` |
 | `OutboxEntry<T>` | Type | Pending mutation: `id`, `timestamp`, `patches`, `inversePatches` |
 | `OutboxAck` | Type | Push acknowledgement: `id`, `status` (`"applied"` \| `"conflict"` \| `"rejected"` \| `"retry"`), `error?` |
 | `PushHandler<T>` | Type | `(entries) => Promise<void \| readonly OutboxAck[]>` |

@@ -38,6 +38,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
     },
     (s) => notifyListeners(s),
     handlePurgeRequest,
+    () => ctx.isPurging,
   );
 
   function notifyListeners(state: T | undefined): void {
@@ -46,8 +47,12 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
   function notifyOutboxListeners(): void {
     ctx.outboxListeners.forEach((listener) => listener());
   }
+  function notifyPurgeListeners(): void {
+    ctx.purgeListeners.forEach((listener) => listener());
+  }
   function handlePurgeRequest(): void {
     if (ctx.isDestroyed) return;
+    ctx.purgeEpoch++;
     if (ctx.db !== null) {
       closeDB(ctx.db);
       ctx.db = null;
@@ -57,6 +62,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
     ctx.hasWarnedPreHydration = false;
     notifyListeners(undefined);
     notifyOutboxListeners();
+    notifyPurgeListeners();
   }
   function assertNotDestroyed(): void {
     if (ctx.isDestroyed) throw new Error(`[Syncraft Labs] Store "${storageKey}" has been destroyed. Create a new store instance if you need to continue using this key.`);
@@ -76,8 +82,38 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
 
   // set() invokes onOverflow while it owns the write lock, and the documented
   // "forceFlush" callback calls clearOutbox(). That nested call must not wait
-  // on the lock it is already inside, so let it proceed directly.
-  let insideOverflowCallback = false;
+  // on the lock it is already inside, so allow it only while the forceFlush
+  // callback runs. Every re-entrant clear is tracked so set() waits for it
+  // before verifying the limit and persisting the next state.
+  let forceFlushBypassActive = false;
+  const pendingForceFlushClears = new Set<Promise<void>>();
+
+  const runWithForceFlushBypass = async (
+    fn: () => void | Promise<void>,
+  ): Promise<void> => {
+    forceFlushBypassActive = true;
+    try {
+      await fn();
+    } finally {
+      // Close the bypass before waiting for tracked clears so external
+      // clearOutbox() calls made while settlement is pending still queue on
+      // the write lock.
+      forceFlushBypassActive = false;
+      await Promise.allSettled(Array.from(pendingForceFlushClears));
+    }
+  };
+
+  const clearOutboxStorageForIds = async (
+    currentDB: IDBPDatabase<unknown>,
+    ids: readonly string[],
+  ): Promise<void> => {
+    if (ctx.retainSyncedEntries) {
+      await archiveOutbox(currentDB, ids);
+    } else {
+      await clearOutboxStorage(currentDB, ids);
+    }
+    notifyOutboxListeners();
+  };
 
   const store: SyncStore<T> = {
     async get(): Promise<T | undefined> {
@@ -106,6 +142,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       assertNotDestroyed();
       const release = await acquireLock();
       try {
+        const epoch = ctx.purgeEpoch;
         const currentDB = assertDB();
         const baseState = ctx.memoryState ?? ctx.initialState;
         let nextState: T;
@@ -128,14 +165,19 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
           inversePatches = producedInverse;
         }
         if (nextState === baseState) return;
-        insideOverflowCallback = true;
-        try {
-          await enforceOutboxLimit(currentDB, storageKey, ctx.maxOutboxSize, ctx.overflowStrategy, ctx.onOverflow, ctx.logger);
-        } finally {
-          insideOverflowCallback = false;
-        }
+        await enforceOutboxLimit(
+          currentDB,
+          storageKey,
+          ctx.maxOutboxSize,
+          ctx.overflowStrategy,
+          ctx.onOverflow,
+          ctx.logger,
+          runWithForceFlushBypass,
+        );
+        if (ctx.purgeEpoch !== epoch || ctx.db === null) return;
         const previousState = baseState;
-        ctx.memoryState = isDevMode() ? deepFreeze(nextState) : nextState;
+        const nextMemoryState = isDevMode() ? deepFreeze(nextState) : nextState;
+        ctx.memoryState = nextMemoryState;
         notifyListeners(ctx.memoryState);
         if (ctx.channel) ctx.channel.postMessage({ type: "SYNCRAFT_STATE_UPDATE", snapshot: ctx.memoryState });
         try {
@@ -150,8 +192,16 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
             outboxEntry,
             ctx.cryptoKey,
           );
+          if (ctx.purgeEpoch !== epoch || ctx.db === null) {
+            if (ctx.memoryState === nextMemoryState) ctx.memoryState = undefined;
+            return;
+          }
           notifyOutboxListeners();
         } catch (error) {
+          if (ctx.purgeEpoch !== epoch || ctx.db === null) {
+            if (ctx.memoryState === nextMemoryState) ctx.memoryState = undefined;
+            throw error;
+          }
           ctx.memoryState = previousState;
           if (previousState !== undefined) notifyListeners(previousState);
           else ctx.listeners.forEach((listener) => listener(undefined as unknown as T));
@@ -168,22 +218,34 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       assertNotDestroyed();
       const release = await acquireLock();
       try {
+        const epoch = ctx.purgeEpoch;
         const currentDB = assertDB();
-        ctx.memoryState = isDevMode() ? deepFreeze(newState) : newState;
+        const writtenState = isDevMode() ? deepFreeze(newState) : newState;
+        ctx.memoryState = writtenState;
         notifyListeners(ctx.memoryState);
         if (ctx.channel) ctx.channel.postMessage({ type: "SYNCRAFT_STATE_UPDATE", snapshot: ctx.memoryState });
 
-        await persistence.persistState(
-          currentDB,
-          ctx.storageMode,
-          newState,
-          [],
-          storageKey,
-          ctx.onQuotaExceeded,
-          undefined,
-          ctx.cryptoKey,
-          { fullRewrite: true },
-        );
+        try {
+          await persistence.persistState(
+            currentDB,
+            ctx.storageMode,
+            writtenState,
+            [],
+            storageKey,
+            ctx.onQuotaExceeded,
+            undefined,
+            ctx.cryptoKey,
+            { fullRewrite: true },
+          );
+        } catch (error) {
+          if ((ctx.purgeEpoch !== epoch || ctx.db === null) && ctx.memoryState === writtenState) {
+            ctx.memoryState = undefined;
+          }
+          throw error;
+        }
+        if ((ctx.purgeEpoch !== epoch || ctx.db === null) && ctx.memoryState === writtenState) {
+          ctx.memoryState = undefined;
+        }
       } finally {
         release();
       }
@@ -208,18 +270,28 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       ctx.outboxListeners.add(listener);
       return () => ctx.outboxListeners.delete(listener);
     },
+    subscribePurge(listener: () => void): Unsubscribe {
+      assertNotDestroyed();
+      ctx.purgeListeners.add(listener);
+      return () => ctx.purgeListeners.delete(listener);
+    },
     async clearOutbox(ids: readonly string[]): Promise<void> {
       assertNotDestroyed();
-      const release = insideOverflowCallback ? () => {} : await acquireLock();
+      if (forceFlushBypassActive) {
+        const operation = clearOutboxStorageForIds(assertDB(), ids);
+        pendingForceFlushClears.add(operation);
+        void operation.catch(() => {});
+        try {
+          await operation;
+        } finally {
+          pendingForceFlushClears.delete(operation);
+        }
+        return;
+      }
+      const release = await acquireLock();
       try {
         assertNotDestroyed();
-        const currentDB = assertDB();
-        if (ctx.retainSyncedEntries) {
-          await archiveOutbox(currentDB, ids);
-        } else {
-          await clearOutboxStorage(currentDB, ids);
-        }
-        notifyOutboxListeners();
+        await clearOutboxStorageForIds(assertDB(), ids);
       } finally {
         release();
       }
@@ -349,7 +421,9 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
     async purge(): Promise<void> {
       assertNotDestroyed();
       const release = await acquireLock();
+      ctx.isPurging = true;
       try {
+        ctx.purgeEpoch++;
         if (ctx.db !== null) {
           closeDB(ctx.db);
           ctx.db = null;
@@ -365,10 +439,12 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
         ctx.hasWarnedPreHydration = false;
         ctx.listeners.forEach((listener) => listener(undefined as unknown as T));
         notifyOutboxListeners();
+        notifyPurgeListeners();
         if (ctx.channel) {
           ctx.channel.postMessage({ type: "SYNCRAFT_STATE_UPDATE", snapshot: undefined });
         }
       } finally {
+        ctx.isPurging = false;
         release();
       }
     },
@@ -380,6 +456,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       }
       ctx.listeners.clear();
       ctx.outboxListeners.clear();
+      ctx.purgeListeners.clear();
       ctx.memoryState = undefined;
       ctx.cryptoKey = null;
       ctx.isHydrated = false;

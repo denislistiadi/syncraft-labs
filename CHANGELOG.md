@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Core**: `SyncStore.subscribePurge?()` to observe local and cross-tab purge events.
+
+### Fixed
+
+- **Core**: Concurrent purges no longer allow in-flight writes to restore stale state, roll back, broadcast, or trigger rollback callbacks.
+- **Core**: `forceFlush` overflow handling now scopes the write-lock bypass to the overflow callback and waits for nested outbox clears before persisting.
+- **Core**: Controllers reset lifecycle state and cancel sync timers on local and remote purges, rehydrate before subsequent updates or refetches, and resume background sync after hydration or option updates.
+- **React**: `useSyncSuspense` now omits `isHydrating` from its runtime return object to match its declared type.
+
 ## [0.9.0-beta.1] - 2026-11-25
 
 > **Prerelease.** Focus: per-entry outbox acknowledgements, local data lifecycle

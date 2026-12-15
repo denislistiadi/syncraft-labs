@@ -228,7 +228,7 @@ If you are migrating an existing store from `"document"` mode to `"collection"` 
 | `EncryptedPayload` | Interface | Encrypted record shape (`__syncraft_encrypted: true`, `iv`, `data`) |
 | `OutboxOverflowStrategy` | Type | Strategy enum (`"reject"`, `"dropOldest"`, `"forceFlush"`) |
 | `OutboxOverflowInfo` | Interface | Event details (`storageKey`, `outboxSize`, `maxOutboxSize`, `strategy`) |
-| `SyncStore<T>` | Interface | Store methods (`get`, `getSnapshot`, `set`, `setServerState`, `subscribe`, `hydrate`, `getOutbox`, `getPendingCount`, `subscribeOutbox`, `clearOutbox`, `compactOutbox`, `getArchivedOutbox`, `clearArchivedOutbox`, `purge`, `destroy`) |
+| `SyncStore<T>` | Interface | Store methods (`get`, `getSnapshot`, `set`, `setServerState`, `subscribe`, `hydrate`, `getOutbox`, `getPendingCount`, `subscribeOutbox`, `subscribePurge?`, `clearOutbox`, `compactOutbox`, `getArchivedOutbox`, `clearArchivedOutbox`, `purge`, `destroy`) |
 | `OutboxEntry<T>` | Interface | Outbox entry (`id`, `timestamp`, `patches`, `inversePatches`) |
 | `OutboxAck` | Interface | Push acknowledgement (`id`, `status`, `error?`) |
 | `OutboxAckStatus` | Type | `"applied" \| "conflict" \| "rejected" \| "retry"` |
