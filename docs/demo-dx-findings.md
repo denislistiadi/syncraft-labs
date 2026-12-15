@@ -80,14 +80,15 @@ idempotency check runs first, so replaying a committed request still returns
 ### 5. IndexedDB cannot be deleted from the live page
 
 Clearing the local cache while the store connection is open is blocked by the
-browser. The demo writes a `sessionStorage` flag, reloads, and deletes the
-database during bootstrap before the store opens.
+browser. The demo originally wrote a `sessionStorage` flag, reloaded, and deleted
+the database during bootstrap before the store opened.
 
 **Field-testing relevance:** Private browsing and WebKit may block or evict
 IndexedDB entirely. The app must still mount and render the API board.
 
-**Suggested follow-up:** Expose a store-level “close and delete” helper so apps
-do not need to invent the reload dance.
+**Resolved in the demo:** The app now calls `useSync().purge()` before reloading,
+so the controller closes the store connection and deletes its IndexedDB database
+through the built-in helper.
 
 ### 6. Windows SQLite test cleanup is brittle
 

@@ -67,8 +67,8 @@ ID when you want an isolated seed board for manual testing.
 3. Open React and Vue in two tabs on the same board and edit from both.
 4. Open **Devtools** to inspect pushes, duplicates, failures, latency, and the
    event log.
-5. Use **Reset** to restore the server seed, or **Clear local cache** to delete
-   this origin's IndexedDB and reload from the API.
+5. Use **Reset** to restore the server seed, or **Clear local cache** to run
+   the built-in `purge()` and reload from the API.
 
 ## How the sync path works
 

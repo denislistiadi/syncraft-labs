@@ -16,7 +16,6 @@ import {
 import { siblingAppUrl } from "../shared/config.js";
 import { formatRelativeTime } from "../shared/format.js";
 import { createEventLog } from "../shared/log.js";
-import { requestLocalCacheClear } from "../shared/reset.js";
 import { createBoardSyncOptions, STORAGE_KEY } from "../shared/store.js";
 import { openBoardStream } from "../shared/stream.js";
 import type { BoardState } from "../shared/types.js";
@@ -61,6 +60,7 @@ const {
   isOffline,
   pendingCount,
   error: syncError,
+  purge,
 } = useSync<BoardState, BoardState | undefined>(STORAGE_KEY, syncOptions);
 
 const board = computed<BoardState>(() => data.value ?? createEmptyBoard());
@@ -229,12 +229,13 @@ async function handleReset(): Promise<void> {
   }
 }
 
-function handleClearLocal(): void {
+async function handleClearLocal(): Promise<void> {
   const confirmed = window.confirm(
     "Delete this origin's IndexedDB cache and reload? Unpushed edits in this tab will be lost.",
   );
   if (!confirmed) return;
-  requestLocalCacheClear();
+  await purge();
+  window.location.reload();
 }
 
 function handleOpenSibling(): void {

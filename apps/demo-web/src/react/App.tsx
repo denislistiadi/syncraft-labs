@@ -5,7 +5,6 @@ import { addCard, createEmptyBoard, deleteCard, editCard, getColumnOf, moveCard,
 import { siblingAppUrl } from "../shared/config.js";
 import { formatRelativeTime } from "../shared/format.js";
 import { createEventLog } from "../shared/log.js";
-import { requestLocalCacheClear } from "../shared/reset.js";
 import { createBoardSyncOptions, STORAGE_KEY } from "../shared/store.js";
 import { openBoardStream } from "../shared/stream.js";
 import type { BoardState } from "../shared/types.js";
@@ -60,6 +59,7 @@ export function App() {
     isOffline,
     pendingCount,
     error,
+    purge,
   } = sync;
 
   const data = syncData ?? createEmptyBoard();
@@ -267,13 +267,14 @@ export function App() {
     }
   }, [api, applyRemoteState, log]);
 
-  const handleClearLocal = useCallback(() => {
+  const handleClearLocal = useCallback(async () => {
     const confirmed = window.confirm(
       "Delete this origin's IndexedDB cache and reload? Unpushed edits in this tab will be lost.",
     );
     if (!confirmed) return;
-    requestLocalCacheClear();
-  }, []);
+    await purge();
+    window.location.reload();
+  }, [purge]);
 
   const handleOpenSibling = useCallback(() => {
     window.open(siblingAppUrl("vue", api.boardId), "_blank", "noopener,noreferrer");
