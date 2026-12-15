@@ -14,6 +14,13 @@ export const pages = [
     desc: "Learn the mental model behind Syncraft Labs - Architecture, Data Flow, Optimistic Updates, and Storage Schema.",
   },
   {
+    category: "Overview & Setup",
+    file: "playground.mdx",
+    slug: "playground",
+    title: "Playground",
+    desc: "Interactive live demo of Syncraft Labs local-first state synchronization, optimistic writes, and offline persistence.",
+  },
+  {
     category: "Packages",
     file: "packages/core.md",
     slug: "packages/core",
@@ -176,6 +183,7 @@ export const sidebarGroups = [
     items: [
       { label: "Getting Started", slug: "getting-started" },
       { label: "Core Concepts", slug: "core-concepts" },
+      { label: "Playground", slug: "playground" },
     ],
   },
   {
