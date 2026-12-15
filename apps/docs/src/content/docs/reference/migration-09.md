@@ -17,7 +17,7 @@ Most apps need three changes: return acknowledgements from `pusher`, stop relyin
 ## Install
 
 ```bash
-npm install @syncraft-labs/core@beta @syncraft-labs/react@beta @syncraft-labs/vue@beta
+npm install @syncraft-labs/core@0.9.0 @syncraft-labs/react@0.9.0 @syncraft-labs/vue@0.9.0
 ```
 
 Pin exact versions if you want to stage the rollout:
@@ -25,8 +25,8 @@ Pin exact versions if you want to stage the rollout:
 ```json
 {
   "dependencies": {
-    "@syncraft-labs/core": "0.9.0-beta.1",
-    "@syncraft-labs/react": "0.9.0-beta.1"
+    "@syncraft-labs/core": "0.9.0",
+    "@syncraft-labs/react": "0.9.0"
   }
 }
 ```
