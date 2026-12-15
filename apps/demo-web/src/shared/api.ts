@@ -1,4 +1,4 @@
-import type { OutboxEntry } from "@syncraft-labs/core";
+import type { OutboxAck, OutboxEntry } from "@syncraft-labs/core";
 import { API_BASE_URL, getBoardId } from "./config.js";
 import { getClientId, sha256Hex } from "./id.js";
 import type {
@@ -7,6 +7,7 @@ import type {
   HealthResponse,
   PushStats,
   SyncResponse,
+  VersionConflictResponse,
 } from "./types.js";
 
 export type ApiHealth = "unknown" | "ok" | "waking" | "error" | "offline";
@@ -41,11 +42,13 @@ const RETRY_DELAYS = [500, 1_500, 3_000] as const;
 
 class HttpError extends Error {
   readonly status: number;
+  readonly body: unknown;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, body?: unknown) {
     super(message);
     this.name = "HttpError";
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -58,6 +61,12 @@ function sleep(ms: number): Promise<void> {
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+function readConflictVersion(body: unknown): number | null {
+  if (typeof body !== "object" || body === null) return null;
+  const value = (body as Partial<VersionConflictResponse>).currentVersion;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function cloneMetrics(metrics: ApiMetrics): ApiMetrics {
@@ -112,6 +121,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
     lastError = errorMessage(error);
   }
 
+  function noteVersion(nextVersion: number, options: { force?: boolean } = {}): void {
+    if (!Number.isFinite(nextVersion) || nextVersion < 0) return;
+    if (!options.force && nextVersion < version) return;
+    if (version === nextVersion) return;
+    version = nextVersion;
+    emit();
+  }
+
   async function request(
     path: string,
     init: RequestInit = {},
@@ -141,7 +158,13 @@ export function createApiClient(options: ApiClientOptions = {}) {
         if (!response.ok) {
           const detail = await response.text().catch(() => "");
           const message = detail.length > 0 ? detail : response.statusText;
-          throw new HttpError(response.status, `HTTP ${response.status}: ${message}`);
+          let body: unknown = detail;
+          try {
+            body = detail.length > 0 ? JSON.parse(detail) : null;
+          } catch {
+            body = detail;
+          }
+          throw new HttpError(response.status, `HTTP ${response.status}: ${message}`, body);
         }
 
         return response;
@@ -190,8 +213,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
     }
   }
 
-  async function push(entries: readonly OutboxEntry<BoardState>[]): Promise<void> {
-    if (entries.length === 0) return;
+  async function push(
+    entries: readonly OutboxEntry<BoardState>[],
+  ): Promise<readonly OutboxAck[]> {
+    if (entries.length === 0) return [];
 
     if (failureMode === "permanent" || failureMode === "next") {
       const message =
@@ -235,7 +260,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
             })),
           }),
         },
-        { retries: 2, timeoutMs: 20_000 },
+        { retries: 0, timeoutMs: 20_000 },
       );
 
       const payload = await readJson<SyncResponse>(response);
@@ -247,7 +272,18 @@ export function createApiClient(options: ApiClientOptions = {}) {
       metrics.lastPushAt = Date.now();
       metrics.lastLatencyMs = Math.round(performance.now() - startedAt);
       emit();
+      return Array.isArray(payload.results)
+        ? payload.results
+        : entries.map((entry): OutboxAck => ({ id: entry.id, status: "applied" }));
     } catch (error) {
+      if (error instanceof HttpError && error.status === 409) {
+        const conflictVersion = readConflictVersion(error.body);
+        if (conflictVersion !== null) version = conflictVersion;
+        health = "ok";
+        lastError = null;
+        emit();
+        return entries.map((entry): OutboxAck => ({ id: entry.id, status: "retry" }));
+      }
       metrics.failures += 1;
       setError(error);
       health = networkMode === "offline" ? "offline" : "waking";
@@ -302,6 +338,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     reset,
     checkHealth,
     getStats,
+    noteVersion,
     getVersion: () => version,
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {

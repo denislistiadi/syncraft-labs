@@ -176,9 +176,13 @@ In the browser:
 
 - **Reset server board** calls `POST /api/boards/:id/reset` and restores the
   seed for every client on that board.
-- **Clear local cache** sets a `sessionStorage` flag, reloads, and deletes the
-  app's IndexedDB database before the store opens. Pending edits in that tab are
-  lost; server state and other tabs are unaffected.
+- **Clear local cache** calls the built-in `useSync().purge()` to close the store
+  connection and delete this origin's IndexedDB database, then reloads from the
+  API. Pending edits in that tab are lost; server state and other tabs are
+  unaffected.
+- A stale `baseVersion` returns `409` with `currentVersion` and `state`; the
+  client records the server version and retries the outbox on the next sync
+  cycle.
 - If a tab gets stuck after an interrupted deploy, close it, reopen the site,
   and use **Clear local cache**. Then verify the API health endpoint.
 

@@ -55,11 +55,17 @@ export function registerSyncRoutes(app: Hono, deps: SyncRouteDependencies): void
         state: result.board.state,
         duplicate: result.duplicate,
         appliedPatches: result.appliedPatches,
+        results: result.results,
       });
     } catch (error) {
       if (error instanceof SyncConflictError) {
         return c.json(
-          { error: "version_conflict", message: "Reload the board and retry." },
+          {
+            error: "version_conflict",
+            message: "Reload the board and retry.",
+            currentVersion: error.currentVersion,
+            state: error.state,
+          },
           409,
         );
       }

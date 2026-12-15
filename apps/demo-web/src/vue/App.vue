@@ -16,7 +16,6 @@ import {
 import { siblingAppUrl } from "../shared/config.js";
 import { formatRelativeTime } from "../shared/format.js";
 import { createEventLog } from "../shared/log.js";
-import { requestLocalCacheClear } from "../shared/reset.js";
 import { createBoardSyncOptions, STORAGE_KEY } from "../shared/store.js";
 import { openBoardStream } from "../shared/stream.js";
 import type { BoardState } from "../shared/types.js";
@@ -59,7 +58,9 @@ const {
   isHydrating,
   isSyncing,
   isOffline,
+  pendingCount,
   error: syncError,
+  purge,
 } = useSync<BoardState, BoardState | undefined>(STORAGE_KEY, syncOptions);
 
 const board = computed<BoardState>(() => data.value ?? createEmptyBoard());
@@ -67,6 +68,7 @@ const syncState = computed(() => ({
   isHydrating: isHydrating.value,
   isSyncing: isSyncing.value,
   isOffline: isOffline.value,
+  pendingCount: pendingCount.value,
   error: syncError.value?.message ?? null,
 }));
 
@@ -227,12 +229,13 @@ async function handleReset(): Promise<void> {
   }
 }
 
-function handleClearLocal(): void {
+async function handleClearLocal(): Promise<void> {
   const confirmed = window.confirm(
     "Delete this origin's IndexedDB cache and reload? Unpushed edits in this tab will be lost.",
   );
   if (!confirmed) return;
-  requestLocalCacheClear();
+  await purge();
+  window.location.reload();
 }
 
 function handleOpenSibling(): void {
@@ -286,6 +289,7 @@ onMounted(() => {
       log.add("stream", "warn", "SSE disconnected; EventSource will reconnect");
     },
     onEvent: (event) => {
+      api.noteVersion(event.version, { force: event.type === "reset" });
       log.add(
         "stream",
         "info",
@@ -355,6 +359,7 @@ onUnmounted(() => {
           </span>
           <span v-if="isSyncing" class="status status--syncing">Syncing…</span>
           <span v-if="isOffline" class="status status--warn">Browser offline</span>
+          <span v-if="pendingCount > 0" class="status status--warn">{{ pendingCount }} pending</span>
         </div>
 
         <nav class="app-header__actions" aria-label="Demo actions">

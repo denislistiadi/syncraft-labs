@@ -1,6 +1,5 @@
 import type { BoardState } from "./types.js";
 
-const now = Date.now();
 const minute = 60_000;
 
 /**
@@ -8,6 +7,7 @@ const minute = 60_000;
  * IDs are stable so screenshots and reports stay comparable between resets.
  */
 export function createSeedBoard(): BoardState {
+  const now = Date.now();
   return {
     columns: [
       { id: "backlog", title: "Backlog", cardIds: ["offline-mode", "fresh-device", "join-tab"] },

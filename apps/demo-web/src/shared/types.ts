@@ -1,3 +1,5 @@
+import type { OutboxAck } from "@syncraft-labs/core";
+
 export type Card = {
   id: string;
   title: string;
@@ -31,6 +33,14 @@ export type SyncResponse = {
   state: BoardState;
   duplicate: boolean;
   appliedPatches: number;
+  results: readonly OutboxAck[];
+};
+
+export type VersionConflictResponse = {
+  error: "version_conflict";
+  message: string;
+  currentVersion: number;
+  state: BoardState;
 };
 
 export type HealthResponse = {

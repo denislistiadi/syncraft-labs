@@ -67,8 +67,8 @@ ID when you want an isolated seed board for manual testing.
 3. Open React and Vue in two tabs on the same board and edit from both.
 4. Open **Devtools** to inspect pushes, duplicates, failures, latency, and the
    event log.
-5. Use **Reset** to restore the server seed, or **Clear local cache** to delete
-   this origin's IndexedDB and reload from the API.
+5. Use **Reset** to restore the server seed, or **Clear local cache** to run
+   the built-in `purge()` and reload from the API.
 
 ## How the sync path works
 
@@ -79,8 +79,20 @@ ID when you want an isolated seed board for manual testing.
   are not filtered out.
 - The client sends an `X-Idempotency-Key` derived from the outbox timestamp and
   patches. A duplicate retry returns the current board with `duplicate: true`.
+- The sync endpoint returns per-entry `results` acknowledgements. The pusher
+  returns them to the store, so rejected entries are handled by the ack loop
+  instead of failing the whole push.
+- A stale `baseVersion` returns `409` with `currentVersion` and `state`; the
+  pusher adopts the server version and returns `retry` acknowledgements for the
+  batch.
+- Push requests use no automatic transport retries; pull requests keep two
+  retries to tolerate Render wakeups.
 - Remote updates are rebased on top of pending outbox patches with the custom
   resolver. Replayed adds are normalized so a card cannot appear twice.
+- SSE events update the client's known version, with reset events forcing the
+  version back to the server value even when it decreases. `pendingCount` from
+  `useSync` is shown in the header and Devtools panel while the outbox is
+  non-empty.
 - SSE events carry `updatedBy`; clients ignore their own events to avoid echo
   duplicates.
 
