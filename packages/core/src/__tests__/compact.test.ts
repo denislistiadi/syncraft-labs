@@ -6,7 +6,7 @@
 
 import { describe, it, expect } from "vitest";
 import { compactOutbox } from "../compact.js";
-import { applyPatches } from "../produce.js";
+import { applyPatches, produceWithPatches } from "../produce.js";
 import type { OutboxEntry } from "../types.js";
 
 describe("compactOutbox", () => {
@@ -193,5 +193,254 @@ describe("compactOutbox", () => {
       path: [],
       value: { count: 100, name: "Fresh State" },
     });
+  });
+
+  it("keeps the latest parent replacement after a parent → child → parent sequence", () => {
+    type State = { user: { name: string } };
+    const base: State = { user: { name: "A" } };
+
+    const entries: OutboxEntry<State>[] = [
+      {
+        id: "e1",
+        timestamp: 100,
+        patches: [{ op: "replace", path: ["user"], value: { name: "A" } }],
+        inversePatches: [{ op: "replace", path: ["user"], value: { name: "A" } }],
+      },
+      {
+        id: "e2",
+        timestamp: 200,
+        patches: [{ op: "replace", path: ["user", "name"], value: "B" }],
+        inversePatches: [{ op: "replace", path: ["user", "name"], value: "A" }],
+      },
+      {
+        id: "e3",
+        timestamp: 300,
+        patches: [{ op: "replace", path: ["user"], value: { name: "C" } }],
+        inversePatches: [{ op: "replace", path: ["user"], value: { name: "B" } }],
+      },
+    ];
+
+    const result = compactOutbox(entries);
+    expect(result).not.toBeNull();
+    const { compacted } = result!;
+
+    expect(compacted.patches).toEqual([
+      { op: "replace", path: ["user"], value: { name: "C" } },
+    ]);
+    expect(applyPatches(base, compacted.patches)).toEqual({ user: { name: "C" } });
+    expect(applyPatches({ user: { name: "C" } }, compacted.inversePatches)).toEqual(
+      base,
+    );
+  });
+
+  it("folds child inverses when a parent replacement supersedes them", () => {
+    type State = { user: { name: string } };
+    const base: State = { user: { name: "A" } };
+
+    const entries: OutboxEntry<State>[] = [
+      {
+        id: "e1",
+        timestamp: 100,
+        patches: [{ op: "replace", path: ["user", "name"], value: "B" }],
+        inversePatches: [{ op: "replace", path: ["user", "name"], value: "A" }],
+      },
+      {
+        id: "e2",
+        timestamp: 200,
+        patches: [{ op: "replace", path: ["user"], value: { name: "C" } }],
+        inversePatches: [{ op: "replace", path: ["user"], value: { name: "B" } }],
+      },
+    ];
+
+    const result = compactOutbox(entries);
+    expect(result).not.toBeNull();
+    const { compacted } = result!;
+
+    expect(compacted.patches).toEqual([
+      { op: "replace", path: ["user"], value: { name: "C" } },
+    ]);
+    expect(applyPatches(base, compacted.patches)).toEqual({ user: { name: "C" } });
+    expect(applyPatches({ user: { name: "C" } }, compacted.inversePatches)).toEqual(
+      base,
+    );
+  });
+
+  it("preserves consecutive array additions at the same index", () => {
+    type State = { items: string[] };
+    const base: State = { items: ["x"] };
+
+    const entries: OutboxEntry<State>[] = [
+      {
+        id: "e1",
+        timestamp: 100,
+        patches: [{ op: "add", path: ["items", 0], value: "a" }],
+        inversePatches: [{ op: "remove", path: ["items", 0] }],
+      },
+      {
+        id: "e2",
+        timestamp: 200,
+        patches: [{ op: "add", path: ["items", 0], value: "b" }],
+        inversePatches: [{ op: "remove", path: ["items", 0] }],
+      },
+    ];
+
+    const expected = applyPatches(
+      applyPatches(base, entries[0]!.patches),
+      entries[1]!.patches,
+    );
+
+    const result = compactOutbox(entries);
+    expect(result).not.toBeNull();
+    const { compacted } = result!;
+
+    expect(compacted.patches).toHaveLength(2);
+    expect(applyPatches(base, compacted.patches)).toEqual(expected);
+    expect(applyPatches(expected, compacted.inversePatches)).toEqual(base);
+  });
+
+  it("preserves consecutive array removals at the same index", () => {
+    type State = { items: string[] };
+    const base: State = { items: ["a", "b", "x"] };
+
+    const entries: OutboxEntry<State>[] = [
+      {
+        id: "e1",
+        timestamp: 100,
+        patches: [{ op: "remove", path: ["items", 0] }],
+        inversePatches: [{ op: "add", path: ["items", 0], value: "a" }],
+      },
+      {
+        id: "e2",
+        timestamp: 200,
+        patches: [{ op: "remove", path: ["items", 0] }],
+        inversePatches: [{ op: "add", path: ["items", 0], value: "b" }],
+      },
+    ];
+
+    const expected = applyPatches(
+      applyPatches(base, entries[0]!.patches),
+      entries[1]!.patches,
+    );
+
+    const result = compactOutbox(entries);
+    expect(result).not.toBeNull();
+    const { compacted } = result!;
+
+    expect(compacted.patches).toHaveLength(2);
+    expect(applyPatches(base, compacted.patches)).toEqual(expected);
+    expect(applyPatches(expected, compacted.inversePatches)).toEqual(base);
+  });
+
+  it("aligns inverse patches for multi-patch entries produced by produceWithPatches", () => {
+    type State = {
+      user: { name: string; age: number };
+      count: number;
+      tags: string[];
+    };
+
+    const base: State = {
+      user: { name: "A", age: 1 },
+      count: 0,
+      tags: ["x"],
+    };
+
+    let state = base;
+    const entries: OutboxEntry<State>[] = [];
+    const updaters: ((draft: State) => void)[] = [
+      (draft) => {
+        draft.user.name = "B";
+        draft.user.age = 2;
+        draft.count = 1;
+        draft.tags.push("y");
+      },
+      (draft) => {
+        draft.user.name = "C";
+        draft.user.age = 3;
+        draft.count = 2;
+        draft.tags[0] = "z";
+      },
+    ];
+
+    updaters.forEach((updater, index) => {
+      const [next, patches, inversePatches] = produceWithPatches(state, updater);
+      entries.push({
+        id: `e${index + 1}`,
+        timestamp: 100 + index,
+        patches,
+        inversePatches,
+      });
+      state = next;
+    });
+
+    const result = compactOutbox(entries);
+    expect(result).not.toBeNull();
+    const { compacted } = result!;
+
+    expect(applyPatches(base, compacted.patches)).toEqual(state);
+    expect(applyPatches(state, compacted.inversePatches)).toEqual(base);
+  });
+
+  it("keeps a removal when an existing property is removed, added, then removed again", () => {
+    type State = { a?: number };
+    const base: State = { a: 1 };
+
+    const entries: OutboxEntry<State>[] = [
+      {
+        id: "e1",
+        timestamp: 100,
+        patches: [{ op: "remove", path: ["a"] }],
+        inversePatches: [{ op: "add", path: ["a"], value: 1 }],
+      },
+      {
+        id: "e2",
+        timestamp: 200,
+        patches: [{ op: "add", path: ["a"], value: 2 }],
+        inversePatches: [{ op: "remove", path: ["a"] }],
+      },
+      {
+        id: "e3",
+        timestamp: 300,
+        patches: [{ op: "remove", path: ["a"] }],
+        inversePatches: [{ op: "add", path: ["a"], value: 2 }],
+      },
+    ];
+
+    const result = compactOutbox(entries);
+    expect(result).not.toBeNull();
+    const { compacted } = result!;
+
+    expect(applyPatches(base, compacted.patches)).toEqual({});
+    expect(applyPatches({}, compacted.inversePatches)).toEqual(base);
+  });
+
+  it("turns remove followed by add into a replace for an existing property", () => {
+    type State = { a?: number };
+    const base: State = { a: 1 };
+    const expected: State = { a: 2 };
+
+    const entries: OutboxEntry<State>[] = [
+      {
+        id: "e1",
+        timestamp: 100,
+        patches: [{ op: "remove", path: ["a"] }],
+        inversePatches: [{ op: "add", path: ["a"], value: 1 }],
+      },
+      {
+        id: "e2",
+        timestamp: 200,
+        patches: [{ op: "add", path: ["a"], value: 2 }],
+        inversePatches: [{ op: "remove", path: ["a"] }],
+      },
+    ];
+
+    const result = compactOutbox(entries);
+    expect(result).not.toBeNull();
+    const { compacted } = result!;
+
+    expect(compacted.patches).toEqual([
+      { op: "replace", path: ["a"], value: 2 },
+    ]);
+    expect(applyPatches(base, compacted.patches)).toEqual(expected);
+    expect(applyPatches(expected, compacted.inversePatches)).toEqual(base);
   });
 });
