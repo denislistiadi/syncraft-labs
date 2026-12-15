@@ -58,6 +58,7 @@ export function App() {
     isHydrating,
     isSyncing,
     isOffline,
+    pendingCount,
     error,
   } = sync;
 
@@ -132,6 +133,7 @@ export function App() {
         log.add("stream", "warn", "SSE disconnected; EventSource will reconnect");
       },
       onEvent: (event) => {
+        api.noteVersion(event.version, { force: event.type === "reset" });
         log.add(
           "stream",
           "info",
@@ -324,6 +326,9 @@ export function App() {
             </span>
             {isSyncing ? <span className="status status--syncing">Syncing…</span> : null}
             {isOffline ? <span className="status status--warn">Browser offline</span> : null}
+            {pendingCount > 0 ? (
+              <span className="status status--warn">{pendingCount} pending</span>
+            ) : null}
           </div>
 
           <nav className="app-header__actions" aria-label="Demo actions">
@@ -454,6 +459,7 @@ export function App() {
             isHydrating,
             isSyncing,
             isOffline,
+            pendingCount,
             error: error?.message ?? null,
           }}
           logs={logs}

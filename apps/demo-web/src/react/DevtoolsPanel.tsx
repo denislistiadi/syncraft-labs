@@ -7,6 +7,7 @@ export interface DevtoolsSyncState {
   readonly isHydrating: boolean;
   readonly isSyncing: boolean;
   readonly isOffline: boolean;
+  readonly pendingCount: number;
   readonly error: string | null;
 }
 
@@ -88,6 +89,10 @@ export function DevtoolsPanel(props: DevtoolsPanelProps) {
               <dd>v{props.snapshot.version}</dd>
             </div>
             <div>
+              <dt>Pending</dt>
+              <dd>{props.sync.pendingCount}</dd>
+            </div>
+            <div>
               <dt>Health</dt>
               <dd>{props.snapshot.health}</dd>
             </div>
@@ -96,6 +101,9 @@ export function DevtoolsPanel(props: DevtoolsPanelProps) {
             {props.sync.isHydrating ? <span className="badge badge--info">hydrating</span> : null}
             {props.sync.isSyncing ? <span className="badge badge--info">syncing</span> : null}
             {props.sync.isOffline ? <span className="badge badge--warn">browser offline</span> : null}
+            {props.sync.pendingCount > 0 ? (
+              <span className="badge badge--warn">{props.sync.pendingCount} pending</span>
+            ) : null}
             {props.sync.error ? (
               <span className="badge badge--error" title={props.sync.error}>
                 sync error

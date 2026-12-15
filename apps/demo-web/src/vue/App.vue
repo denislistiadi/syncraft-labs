@@ -59,6 +59,7 @@ const {
   isHydrating,
   isSyncing,
   isOffline,
+  pendingCount,
   error: syncError,
 } = useSync<BoardState, BoardState | undefined>(STORAGE_KEY, syncOptions);
 
@@ -67,6 +68,7 @@ const syncState = computed(() => ({
   isHydrating: isHydrating.value,
   isSyncing: isSyncing.value,
   isOffline: isOffline.value,
+  pendingCount: pendingCount.value,
   error: syncError.value?.message ?? null,
 }));
 
@@ -286,6 +288,7 @@ onMounted(() => {
       log.add("stream", "warn", "SSE disconnected; EventSource will reconnect");
     },
     onEvent: (event) => {
+      api.noteVersion(event.version, { force: event.type === "reset" });
       log.add(
         "stream",
         "info",
@@ -355,6 +358,7 @@ onUnmounted(() => {
           </span>
           <span v-if="isSyncing" class="status status--syncing">Syncing…</span>
           <span v-if="isOffline" class="status status--warn">Browser offline</span>
+          <span v-if="pendingCount > 0" class="status status--warn">{{ pendingCount }} pending</span>
         </div>
 
         <nav class="app-header__actions" aria-label="Demo actions">

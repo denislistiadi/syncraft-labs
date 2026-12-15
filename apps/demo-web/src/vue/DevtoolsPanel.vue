@@ -10,6 +10,7 @@ defineProps<{
     isHydrating: boolean;
     isSyncing: boolean;
     isOffline: boolean;
+    pendingCount: number;
     error: string | null;
   };
   logs: readonly LogEntry[];
@@ -85,6 +86,10 @@ const emit = defineEmits<{
             <dd>v{{ snapshot.version }}</dd>
           </div>
           <div>
+            <dt>Pending</dt>
+            <dd>{{ sync.pendingCount }}</dd>
+          </div>
+          <div>
             <dt>Health</dt>
             <dd>{{ snapshot.health }}</dd>
           </div>
@@ -93,6 +98,9 @@ const emit = defineEmits<{
           <span v-if="sync.isHydrating" class="badge badge--info">hydrating</span>
           <span v-if="sync.isSyncing" class="badge badge--info">syncing</span>
           <span v-if="sync.isOffline" class="badge badge--warn">browser offline</span>
+          <span v-if="sync.pendingCount > 0" class="badge badge--warn">
+            {{ sync.pendingCount }} pending
+          </span>
           <span v-if="sync.error" class="badge badge--error" :title="sync.error">sync error</span>
           <span
             v-if="!sync.isHydrating && !sync.isSyncing && !sync.error"
