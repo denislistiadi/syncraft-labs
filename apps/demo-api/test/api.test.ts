@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Client } from "@libsql/client";
+import type { OutboxAck } from "@syncraft-labs/core";
 import type { Hono } from "hono";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
@@ -136,9 +137,15 @@ describe("POST /sync", () => {
     const response = await postSync(app, boardId, syncBody("card-a"), "key-card-a-12345678");
     expect(response.status).toBe(200);
 
-    const result = await json<{ version: number; duplicate: boolean; state: BoardState }>(response);
+    const result = await json<{
+      version: number;
+      duplicate: boolean;
+      state: BoardState;
+      results: OutboxAck[];
+    }>(response);
     expect(result.duplicate).toBe(false);
     expect(result.version).toBe(before.version + 1);
+    expect(result.results).toEqual([{ id: "entry-card-a", status: "applied" }]);
     expect(result.state.cards["card-a"]?.title).toBe("Synced card");
 
     const after = await getBoard(app, boardId);
@@ -147,19 +154,31 @@ describe("POST /sync", () => {
     expect(after.state.columns[0]?.cardIds[0]).toBe("card-a");
   });
 
-  it("treats a repeated idempotency key as a duplicate", async () => {
-    const body = syncBody("card-b");
+  it("treats a repeated idempotency key as a duplicate even when baseVersion is now stale", async () => {
+    const before = await getBoard(app, boardId);
+    const body = { ...syncBody("card-b"), baseVersion: before.version };
     const first = await postSync(app, boardId, body, "key-card-b-12345678");
-    const firstResult = await json<{ version: number; duplicate: boolean }>(first);
+    const firstResult = await json<{
+      version: number;
+      duplicate: boolean;
+      results: OutboxAck[];
+    }>(first);
 
     const second = await postSync(app, boardId, body, "key-card-b-12345678");
-    const secondResult = await json<{ version: number; duplicate: boolean; appliedPatches: number }>(second);
+    const secondResult = await json<{
+      version: number;
+      duplicate: boolean;
+      appliedPatches: number;
+      results: OutboxAck[];
+    }>(second);
 
     expect(second.status).toBe(200);
     expect(firstResult.duplicate).toBe(false);
+    expect(firstResult.results).toEqual([{ id: "entry-card-b", status: "applied" }]);
     expect(secondResult.duplicate).toBe(true);
     expect(secondResult.version).toBe(firstResult.version);
     expect(secondResult.appliedPatches).toBe(0);
+    expect(secondResult.results).toEqual([{ id: "entry-card-b", status: "applied" }]);
 
     const board = await getBoard(app, boardId);
     expect(Object.keys(board.state.cards).filter((id) => id === "card-b")).toHaveLength(1);
@@ -194,6 +213,135 @@ describe("POST /sync", () => {
     expect(response.status).toBe(400);
     const after = await getBoard(app, boardId);
     expect(after.version).toBe(before.version);
+  });
+
+  it("returns 409 with currentVersion and state when baseVersion is stale", async () => {
+    const before = await getBoard(app, boardId);
+    const body = { ...syncBody("card-stale"), baseVersion: before.version + 3 };
+
+    const response = await postSync(app, boardId, body, "key-stale-version-1234");
+    expect(response.status).toBe(409);
+
+    const conflict = await json<{
+      error: string;
+      currentVersion: number;
+      state: BoardState;
+    }>(response);
+    expect(conflict.error).toBe("version_conflict");
+    expect(conflict.currentVersion).toBe(before.version);
+    expect(conflict.state).toEqual(before.state);
+
+    const after = await getBoard(app, boardId);
+    expect(after.version).toBe(before.version);
+    expect(after.state.cards["card-stale"]).toBeUndefined();
+  });
+
+  it("acknowledges an invalid entry as rejected while applying valid entries", async () => {
+    const before = await getBoard(app, boardId);
+    const response = await postSync(
+      app,
+      boardId,
+      {
+        clientId: "test-client",
+        baseVersion: before.version,
+        entries: [
+          {
+            id: "broken-shape",
+            timestamp: 1_763_700_000_001,
+            patches: [{ op: "replace", path: ["columns"], value: "not-an-array" }],
+          },
+          {
+            id: "entry-card-f",
+            timestamp: 1_763_700_000_002,
+            patches: [
+              {
+                op: "add",
+                path: ["cards", "card-f"],
+                value: {
+                  id: "card-f",
+                  title: "Valid card",
+                  notes: "applied after the rejected entry",
+                  createdAt: 1_763_700_000_002,
+                },
+              },
+              {
+                op: "add",
+                path: ["columns", 0, "cardIds", 0],
+                value: "card-f",
+              },
+            ],
+          },
+        ],
+      },
+      "key-partial-rejected-1234",
+    );
+
+    expect(response.status).toBe(200);
+    const result = await json<{
+      version: number;
+      appliedPatches: number;
+      state: BoardState;
+      results: OutboxAck[];
+    }>(response);
+    expect(result.version).toBe(before.version + 1);
+    expect(result.appliedPatches).toBe(2);
+    expect(result.results).toEqual([
+      {
+        id: "broken-shape",
+        status: "rejected",
+        error: { code: "invalid_patch", message: expect.any(String) },
+      },
+      { id: "entry-card-f", status: "applied" },
+    ]);
+    expect(Array.isArray(result.state.columns)).toBe(true);
+    expect(result.state.cards["card-f"]?.title).toBe("Valid card");
+
+    const after = await getBoard(app, boardId);
+    expect(after.version).toBe(result.version);
+    expect(after.state.cards["card-f"]?.title).toBe("Valid card");
+    expect(after.state.columns[0]?.cardIds[0]).toBe("card-f");
+  });
+
+  it("returns rejected acknowledgements instead of 500 when every entry is invalid", async () => {
+    const before = await getBoard(app, boardId);
+    const response = await postSync(
+      app,
+      boardId,
+      {
+        clientId: "test-client",
+        baseVersion: before.version,
+        entries: [
+          {
+            id: "shape-breaker",
+            timestamp: 1_763_700_000_003,
+            patches: [{ op: "replace", path: ["cards"], value: null }],
+          },
+        ],
+      },
+      "key-all-rejected-1234",
+    );
+
+    expect(response.status).toBe(200);
+    const result = await json<{
+      version: number;
+      appliedPatches: number;
+      state: BoardState;
+      results: OutboxAck[];
+    }>(response);
+    expect(result.version).toBe(before.version);
+    expect(result.appliedPatches).toBe(0);
+    expect(result.results).toEqual([
+      {
+        id: "shape-breaker",
+        status: "rejected",
+        error: { code: "invalid_patch", message: expect.any(String) },
+      },
+    ]);
+    expect(result.state).toEqual(before.state);
+
+    const after = await getBoard(app, boardId);
+    expect(after.version).toBe(before.version);
+    expect(after.state).toEqual(before.state);
   });
 });
 

@@ -67,17 +67,15 @@ replayed locally.
 
 ### 4. `baseVersion` is accepted but not enforced
 
-The API validates and accepts `baseVersion`, then applies entries inside a
-transaction without comparing it to the current board version. Concurrent
-writers are serialized, but the loser gets last-writer-wins rather than a
-conflict signal.
+The API initially validated and accepted `baseVersion` without comparing it to
+the current board version. Concurrent writers were serialized, but the loser got
+last-writer-wins rather than a conflict signal.
 
-**Why it is acceptable here:** The demo’s resolver is intentionally optimistic,
-and idempotency covers retries. It would be surprising for consumers who assume
-`baseVersion` provides optimistic concurrency control.
-
-**Suggested follow-up:** Either enforce it and return a conflict response, or
-document that it is informational.
+**Resolved in the demo API:** `baseVersion > 0` is now checked inside the write
+transaction. Stale pushes return `409` with `currentVersion` and `state`, and
+the client updates its version and returns retry acknowledgements. The
+idempotency check runs first, so replaying a committed request still returns
+`duplicate: true`.
 
 ### 5. IndexedDB cannot be deleted from the live page
 

@@ -58,9 +58,29 @@ X-Client-Id: tab-1
 }
 ```
 
-The server applies every entry's patches in order, increments the board
-version, and records the push. A repeated `X-Idempotency-Key` returns the
-current board with `"duplicate": true` and does not increment the version.
+The server checks `X-Idempotency-Key` first. A repeated key returns the current
+board with `"duplicate": true`, `appliedPatches: 0`, and `"applied"`
+acknowledgements for every entry without incrementing the version. Otherwise,
+when `baseVersion` is greater than `0`, it must match the current board version;
+a stale version returns `409` with:
+
+```json
+{
+  "error": "version_conflict",
+  "message": "Reload the board and retry.",
+  "currentVersion": 5,
+  "state": { "columns": [], "cards": {} }
+}
+```
+
+Entries are applied sequentially inside one transaction. The response includes a
+`results` array of per-entry `OutboxAck` values. An entry whose patches throw or
+produce an invalid board shape is acknowledged as
+`{ "id": "...", "status": "rejected", "error": { "code": "invalid_patch", "message": "..." } }`
+while later entries continue to apply. If every entry is rejected, the response
+is still `200` with `appliedPatches: 0` and the board version and state are
+unchanged. When at least one entry applies, the version increments once and the
+push is recorded.
 
 The demo client derives the key from `SHA-256(timestamp + patches)` so
 idempotency is based on the pushed payload, independent of entry IDs. Compacted
