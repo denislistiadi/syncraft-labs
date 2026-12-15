@@ -49,7 +49,7 @@ Create a new store instance. Each store manages one slice of state identified by
 | `getOutbox(limit?)` | `(limit?: number) => Promise<readonly OutboxEntry<T>[]>` | Read pending mutations, oldest first |
 | `getPendingCount()` | `() => Promise<number>` | Number of mutations waiting in the outbox |
 | `subscribeOutbox(listener)` | `(listener: () => void) => Unsubscribe` | Notified on local writes, acknowledgements, purge, and cross-tab broadcasts |
-| `compactOutbox()` | `() => Promise<readonly OutboxEntry<T>[]>` | Return compacted view of outbox entries (last-write-wins) |
+| `compactOutbox()` | `() => Promise<readonly OutboxEntry<T>[]>` | Return compacted view of outbox entries with rollback-safe inverses and deterministic IDs |
 | `clearOutbox(ids)` | `(ids: readonly string[]) => Promise<void>` | Remove acknowledged entries by ID |
 | `getArchivedOutbox(limit?)` | `(limit?: number) => Promise<readonly ArchivedOutboxEntry<T>[]>` | Read the audit archive when `retainSyncedEntries` is enabled |
 | `clearArchivedOutbox(options?)` | `(options?: { olderThan?: number }) => Promise<number>` | Delete archived entries, optionally older than a Unix ms timestamp |
@@ -77,7 +77,7 @@ Returning the draft itself is also valid: `(draft) => { draft.count += 1; return
 
 ```ts
 interface OutboxEntry<T> {
-  readonly id: string;           // UUID v4, also the idempotency key
+  readonly id: string;           // UUID v4 for raw entries; deterministic for compacted entries
   readonly timestamp: number;    // Unix ms
   readonly patches: Patch[];     // Applied JSON patches
   readonly inversePatches: Patch[]; // Undo patches in apply-ready (reverse) order
@@ -179,6 +179,12 @@ isUnsupportedType(/test/);     // true (unsupported)
 #### `compactOutbox<T>(entries: readonly OutboxEntry<T>[]): CompactResult<T> | null`
 
 Compact an array of outbox entries by merging consecutive mutations to the same path (last-write-wins). Returns `{ compacted, originalIds }` or `null` if empty.
+
+Compaction preserves forward replay and rollback semantics:
+
+- Parent and root replacements supersede earlier child patches, folding discarded inverses into the replacement inverse.
+- Path-based `add` → `remove` pairs cancel only when the path was absent from the base state; positional array `add`/`remove` operations stay ordered and only cancel when no intervening mutation touched the array.
+- Multi-entry results get a deterministic `compact-<count>-<hash>` ID derived from the original entry IDs, while a single entry is returned unchanged.
 
 ```ts
 import { compactOutbox } from "@syncraft-labs/core";

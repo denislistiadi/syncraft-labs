@@ -18,7 +18,7 @@ Every `update()` call produces an `OutboxEntry<T>` stored in IndexedDB:
 
 ```ts
 interface OutboxEntry<T> {
-  id: string;           // UUID — unique per mutation
+  id: string;           // UUID for raw entries; deterministic for compacted entries
   timestamp: number;    // Unix ms — when the mutation was created
   patches: Patch[];     // Applied patches — what changed
   inversePatches: Patch[];  // Undo patches in apply-ready (reverse) order
@@ -32,7 +32,7 @@ interface OutboxEntry<T> {
 | `patches` | **Granular** — apply individual changes (add, replace, remove) |
 | `inversePatches` | **Undo** — apply directly to the new state for server-side rollback |
 | `timestamp` | **Ordering** — resolve conflicts by time |
-| `id` | **Idempotency** — prevent duplicate processing |
+| `id` | **Idempotency** — stable for compacted entries derived from original IDs |
 
 `inversePatches` are already reversed for you. Pass them straight to `applyPatches(nextState, inversePatches)` to roll back; do not call `.reverse()` manually.
 
@@ -236,6 +236,8 @@ With `compaction: "merge"`, consecutive mutations touching the same path are mer
 ```
 
 Merging destroys per-entry identity, so the server must return one acknowledgement for the compacted entry and Syncraft fans it out to the original ids. If you only need smaller payloads, prefer acknowledging entries individually and batching on the server.
+
+Compaction keeps forward and inverse patches aligned: parent and root replacements fold superseded child inverses, and positional array mutations stay ordered instead of being deduplicated. Multi-entry results receive a deterministic `compact-<count>-<hash>` ID derived from the original entry ids, so recompacting the same entries yields the same ID.
 
 You can also run compaction manually on any store instance or array of outbox entries:
 

@@ -138,6 +138,8 @@ Every mutation appends an `OutboxEntry` containing patches and inverse patches t
 
 Since 0.9, `pusher` returns one `OutboxAck` per entry (`applied`, `conflict`, `rejected`, or `retry`). Entries the server did not confirm stay queued, and missing acknowledgements are treated as `retry`. Automatic compaction is opt-in with `compaction: "merge"`.
 
+Compaction keeps forward and inverse patches aligned, preserves positional array mutation order, and assigns multi-entry results a deterministic ID derived from the original entry IDs.
+
 ```ts
 const acks = await pusher(await store.getOutbox(100));
 const applied = acks
@@ -219,7 +221,7 @@ If you are migrating an existing store from `"document"` mode to `"collection"` 
 | `validateStateShape(obj, context?)` | Function | Recursively validate state shape; warns on Date and throws on unsupported types |
 | `isUnsupportedType(val)` | Function | Check if a value is an unsupported type for state drafting/persistence |
 | `applyPatches<T>(base, patches)` | Function | Pure function applying Immer JSON patches to a state |
-| `compactOutbox(entries)` | Function | Merges redundant consecutive patches to the same path |
+| `compactOutbox(entries)` | Function | Merges consecutive same-path patches with rollback-safe inverses and deterministic IDs |
 | `purgeSyncDB(storageKey)` | Function | Delete the IndexedDB database for a storage key |
 | `SyncStoreConfig<T>` | Interface | Configuration options (`storageKey`, `initialState?`, `encryptionKey?`, `retainSyncedEntries?`, `onRollback?`, `maxOutboxSize?`, `overflowStrategy?`, `onOverflow?`, `storageMode?`, `idField?`, `schemaVersion?`, `migrate?`) |
 | `EncryptionKeyInput` | Type | Accepted key inputs: `CryptoKey \| Uint8Array \| string` |

@@ -62,8 +62,10 @@ The server applies every entry's patches in order, increments the board
 version, and records the push. A repeated `X-Idempotency-Key` returns the
 current board with `"duplicate": true` and does not increment the version.
 
-The demo client derives the key from `SHA-256(timestamp + patches)` because
-`compactOutbox()` generates a new entry ID on every call.
+The demo client derives the key from `SHA-256(timestamp + patches)` so
+idempotency is based on the pushed payload, independent of entry IDs. Compacted
+entries use deterministic IDs derived from their original outbox entry IDs, and
+a single-entry compaction keeps its original ID.
 
 ## Database
 
