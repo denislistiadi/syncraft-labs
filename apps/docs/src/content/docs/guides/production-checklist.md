@@ -142,6 +142,8 @@ function useAuthSync<T extends Record<string, unknown>>(key: string, opts: UseSy
             body: JSON.stringify(entries),
           });
           if (!res.ok) throw new Error(`Sync failed: ${res.status}`);
+          const { results } = await res.json();
+          return results; // OutboxAck[]
         }
       : undefined,
   });

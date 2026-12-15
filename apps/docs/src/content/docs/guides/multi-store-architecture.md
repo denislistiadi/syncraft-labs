@@ -72,13 +72,21 @@ export const userProfileOptions: UseSyncOptions<UserProfileState> = {
     avatarUrl: "",
     preferences: { theme: "system", language: "en" },
   },
-  fetcher: () => fetch("/api/me").then((r) => r.json()),
-  pusher: (entries) =>
-    fetch("/api/me/sync", {
+  fetcher: async () => {
+    const response = await fetch("/api/me");
+    if (!response.ok) throw new Error(`Fetch failed: ${response.status}`);
+    return response.json();
+  },
+  pusher: async (entries) => {
+    const response = await fetch("/api/me/sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entries),
-    }),
+    });
+    if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+    const { results } = await response.json();
+    return results; // OutboxAck[]
+  },
   syncInterval: 10_000,
 };
 ```

@@ -152,16 +152,17 @@ When `pusher` fails (e.g., server returned 500 or network timeout):
 
 1. The outbox entries **remain in IndexedDB**.
 2. Syncraft Labs starts **exponential backoff**:
-   - Delay doubles each attempt: 1s → 2s → 4s → 8s → 16s → 32s → 60s (max)
+   - `retryCount` is incremented before computing `1000 * 2^retryCount`, so the first retry waits **2 seconds**.
+   - Delay doubles each attempt: 2s → 4s → 8s → 16s → 32s → 60s (capped by `MAX_RETRY_DELAY = 60_000`).
 3. When `navigator.onLine` fires (user comes back online), the backoff timer resets and sync attempts **immediately**.
 
-You can also trigger a manual sync attempt by calling `refetch()`:
+`refetch()` is a pull, not a push retry: it fetches the latest data from your `fetcher` and applies it with `setServerState()`. It does **not** drain the outbox or invoke `pusher`. Queued mutations are drained by the background sync loop (on the next interval tick, via `triggerSync()` on the controller, or after a remount).
 
 ```tsx
 const { refetch, isSyncing, error } = useSync<State>("key", opts);
 
-// Manual retry button
+// Pull fresh server data (does not flush the outbox)
 <button onClick={() => refetch()} disabled={isSyncing}>
-  {isSyncing ? "Syncing…" : "Retry Sync"}
+  {isSyncing ? "Refreshing…" : "Refresh from server"}
 </button>
 ```
