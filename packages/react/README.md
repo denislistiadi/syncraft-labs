@@ -36,9 +36,9 @@ pnpm add @syncraft-labs/core @syncraft-labs/react
 
 The Syncraft Labs documentation is available at **[syncraft-labs.web.id](https://syncraft-labs.web.id)**.
 
-- [Getting Started with React](https://syncraft-labs.web.id/docs/packages/react)
-- [SSR with Next.js & Remix](https://syncraft-labs.web.id/docs/guides/ssr-nextjs-nuxt)
-- [Production Guides](https://syncraft-labs.web.id/docs/guides/production-checklist)
+- [Getting Started with React](https://syncraft-labs.web.id/packages/react)
+- [SSR with Next.js & Remix](https://syncraft-labs.web.id/guides/ssr-nextjs-nuxt)
+- [Production Guides](https://syncraft-labs.web.id/guides/production-checklist)
 
 ## Basic Usage
 
@@ -140,7 +140,11 @@ const { data, update, refetch, isSyncing } = useSync<TodoState>("todos", {
   initialState: { todos: [] },
 
   // Fetch initial state (called once if DB is empty)
-  fetcher: () => fetch("/api/todos").then((r) => r.json()),
+  fetcher: async () => {
+    const response = await fetch("/api/todos");
+    if (!response.ok) throw new Error(`Fetch failed: ${response.status}`);
+    return response.json();
+  },
 
   // Push pending mutations to your backend
   pusher: async (entries) => {
@@ -149,6 +153,7 @@ const { data, update, refetch, isSyncing } = useSync<TodoState>("todos", {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entries),
     });
+    if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
     const { results } = await response.json();
     return results; // OutboxAck[]
   },
@@ -213,9 +218,9 @@ Syncraft Labs exposes a global object `window.__SYNCRAFT_DEVTOOLS__` in the brow
 | `<SyncraftProvider>` | Component | App root wrapper guaranteeing store isolation across SSR requests |
 | `useSync<T>(key, options)` | Hook | Primary React integration hook returning reactive state and updater |
 | `useSyncSuspense<T>(key, options)` | Hook | Suspense-compatible hook throwing promises during hydration |
-| `destroyStore(key)` | Function | Destroys an active store instance by storage key |
-| `UseSyncOptions<T>` | Interface | Configuration options (`initialState?`, `encryptionKey?`, `fetcher?`, `pusher?`, `compaction?`, `onPushResult?`, `syncInterval?`, `selector?`, `onSyncStart?`, `onSyncSuccess?`, `onSyncError?`, `onRollback?`, `maxOutboxSize?`, `overflowStrategy?`, `onOverflow?`, `storageMode?`, `idField?`, `retainSyncedEntries?`, `schemaVersion?`, `migrate?`) |
-| `UseSyncReturn<T>` | Interface | Return values (`data`, `update`, `refetch`, `applyRemoteState`, `isHydrating`, `isSyncing`, `isOffline`, `pendingCount`, `error`, `purge`) |
+| `destroyStore(registry, key)` | Function | Destroys a store and removes it from the specified registry |
+| `UseSyncOptions<T>` | Interface | Configuration options (`initialState?`, `encryptionKey?`, `fetcher?`, `pusher?`, `compaction?`, `onPushResult?`, `syncInterval?`, `selector?`, `onSyncStart?`, `onSyncSuccess?`, `onSyncError?`, `onRollback?`, `conflictStrategy?`, `resolver?`, `onConflictResolved?`, `onQuotaExceeded?`, `logger?`, `maxOutboxSize?`, `overflowStrategy?`, `onOverflow?`, `storageMode?`, `idField?`, `retainSyncedEntries?`, `schemaVersion?`, `migrate?`) |
+| `UseSyncReturn<T>` | Interface | Return values (`data`, `update`, `refetch`, `applyRemoteState`, `isHydrating`, `isSyncing`, `isOffline`, `pendingCount`, `error`, `purge`, `destroyStore`) |
 
 ## License
 
