@@ -5,11 +5,13 @@ export function createBroadcaster<T>(
   setState: (s: T | undefined) => void,
   notify: (s: T | undefined) => void,
   onPurge?: () => void,
+  isPurging?: () => boolean,
 ): BroadcastChannel | null {
   if (typeof BroadcastChannel === "undefined") return null;
   const channel = new BroadcastChannel(`syncraft-${storageKey}`);
   channel.onmessage = (event) => {
     if (event.data?.type === "SYNCRAFT_STATE_UPDATE") {
+      if (isPurging?.()) return;
       const snapshot = event.data.snapshot as T | undefined;
       if (snapshot !== undefined && isDevMode()) {
         assertNoCycles(snapshot, `BroadcastChannel sync for store "${storageKey}"`);
