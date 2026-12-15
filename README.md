@@ -134,7 +134,7 @@ export function App() {
 
 #### React Suspense
 
-If you are using React Suspense, you can use `useSyncSuspense`. It throws a promise during hydration and ensures `data` is returned without the need for manual `isHydrating` checks:
+If you are using React Suspense, you can use `useSyncSuspense`. It throws a promise during hydration, exposes `data` as non-optional, and omits `isHydrating` from the returned object:
 
 ```tsx
 import { Suspense } from "react";

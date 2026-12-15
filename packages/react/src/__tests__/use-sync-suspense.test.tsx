@@ -159,4 +159,34 @@ describe("useSyncSuspense", () => {
       "useSyncSuspense: Store",
     );
   });
+
+  it("omits isHydrating from the runtime return object", async () => {
+    const key = uniqueKey();
+    let captured: Record<string, unknown> | null = null;
+
+    function CaptureResult() {
+      const result = useSyncSuspense<TestState>(key, {
+        initialState: INITIAL_STATE,
+      });
+      captured = result as unknown as Record<string, unknown>;
+      return <div data-testid="captured-count">{result.data.count}</div>;
+    }
+
+    render(
+      <SyncraftProvider>
+        <Suspense fallback={<div data-testid="loading">Loading...</div>}>
+          <CaptureResult />
+        </Suspense>
+      </SyncraftProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captured-count").textContent).toBe("10");
+    });
+
+    const returned = captured as Record<string, unknown> | null;
+    expect(returned).not.toBeNull();
+    expect(returned && "isHydrating" in returned).toBe(false);
+    expect(returned?.data).toEqual(INITIAL_STATE);
+  });
 });

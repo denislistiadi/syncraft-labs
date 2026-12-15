@@ -100,7 +100,7 @@ export function App() {
 
 ## React Suspense (`useSyncSuspense`)
 
-For seamless integration with React Suspense boundaries, use `useSyncSuspense`. It throws a promise during cold-start IndexedDB hydration so components can rely on direct `data` access:
+For seamless integration with React Suspense boundaries, use `useSyncSuspense`. It throws a promise during cold-start IndexedDB hydration so components can rely on direct `data` access. The returned object exposes `data` as non-optional and omits `isHydrating`:
 
 ```tsx
 import { Suspense } from "react";
