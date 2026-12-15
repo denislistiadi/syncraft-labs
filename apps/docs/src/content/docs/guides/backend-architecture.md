@@ -19,6 +19,10 @@ Just send the state snapshot directly using `PUT` or `PATCH`.
 ### Client Setup
 
 ```tsx
+import { useRef } from "react";
+
+const latestDataRef = useRef<BoardState>(initialState);
+
 const { data, update } = useSync<BoardState>(`board-${boardId}`, {
   initialState,
 
@@ -26,14 +30,20 @@ const { data, update } = useSync<BoardState>(`board-${boardId}`, {
   fetcher: () => fetch(`/api/boards/${boardId}`).then((r) => r.json()),
 
   // Standard REST PUT — Syncraft triggers this automatically after local edits
-  pusher: async () => {
-    await fetch(`/api/boards/${boardId}`, {
+  pusher: async (entries) => {
+    const response = await fetch(`/api/boards/${boardId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data), // Sends the entire state snapshot
+      // Read the latest snapshot from a ref, never from a stale React closure
+      body: JSON.stringify(latestDataRef.current),
     });
+    if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+    return entries.map((e) => ({ id: e.id, status: "applied" as const }));
   },
 });
+
+// Keep the ref synchronized with every store snapshot
+latestDataRef.current = data ?? latestDataRef.current;
 ```
 
 You can still use optimistic actions like `addCard`, `updateCard`, or `deleteCard`:

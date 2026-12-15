@@ -1,13 +1,53 @@
+import { Fragment, type ReactNode } from "react";
 import styles from "./styles/DevTools.module.css";
 import type { TodoState } from "./types.js";
 
-export function DevTools({ data, isSyncing, isHydrating, isOffline }: { data: TodoState | undefined; isSyncing: boolean; isHydrating: boolean; isOffline: boolean }) {
-  const syntaxHighlight = (json: string) => {
-    return json
-      .replace(/"([^"]+)":/g, `<span class="${styles.syntaxKey}">"$1"</span>:`)
-      .replace(/: (true|false)/g, `: <span class="${styles.syntaxBool}">$1</span>`);
-  };
+const JSON_TOKEN_PATTERN = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false)\b/g;
 
+function highlightJson(json: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let lastIndex = 0;
+  let tokenKey = 0;
+  let match: RegExpExecArray | null;
+
+  JSON_TOKEN_PATTERN.lastIndex = 0;
+  while ((match = JSON_TOKEN_PATTERN.exec(json)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(<Fragment key={tokenKey++}>{json.slice(lastIndex, match.index)}</Fragment>);
+    }
+
+    const quoted = match[1];
+    const colon = match[2];
+    const booleanLiteral = match[3];
+
+    if (quoted !== undefined && colon !== undefined) {
+      nodes.push(
+        <Fragment key={tokenKey++}>
+          <span className={styles.syntaxKey}>{quoted}</span>
+          {colon}
+        </Fragment>,
+      );
+    } else if (booleanLiteral !== undefined) {
+      nodes.push(
+        <span key={tokenKey++} className={styles.syntaxBool}>
+          {booleanLiteral}
+        </span>,
+      );
+    } else {
+      nodes.push(<Fragment key={tokenKey++}>{match[0]}</Fragment>);
+    }
+
+    lastIndex = JSON_TOKEN_PATTERN.lastIndex;
+  }
+
+  if (lastIndex < json.length) {
+    nodes.push(<Fragment key={tokenKey++}>{json.slice(lastIndex)}</Fragment>);
+  }
+
+  return nodes;
+}
+
+export function DevTools({ data, isSyncing, isHydrating, isOffline }: { data: TodoState | undefined; isSyncing: boolean; isHydrating: boolean; isOffline: boolean }) {
   return (
     <div className={styles.devTools}>
       <div className={styles.devToolsHeader}>
@@ -27,18 +67,20 @@ export function DevTools({ data, isSyncing, isHydrating, isOffline }: { data: To
       </div>
       <div className={styles.devToolsBody}>
         {data ? (
-          <pre
-            dangerouslySetInnerHTML={{
-              __html: `<span class="${styles.syntaxKeyword}">const</span> storeState <span class="${styles.syntaxKeyword}">=</span> ` + syntaxHighlight(JSON.stringify(data, null, 2)),
-            }}
-          />
+          <pre>
+            <span className={styles.syntaxKeyword}>const</span>
+            {" storeState "}
+            <span className={styles.syntaxKeyword}>=</span>
+            {" "}
+            {highlightJson(JSON.stringify(data, null, 2))}
+          </pre>
         ) : (
           <div className={styles.devToolsEmpty}>No data available</div>
         )}
       </div>
       <div className={styles.devToolsFooter}>
         <span>Powered by IndexedDB</span>
-        <span className={styles.devToolsBadge}>O(1) Drafts</span>
+        <span className={styles.devToolsBadge}>Proxy Drafts</span>
       </div>
     </div>
   );

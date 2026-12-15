@@ -37,12 +37,16 @@ function TodoApp() {
     fetcher: () => fetch("/api/todos").then((r) => r.json()),
     
     // Push pending mutations to the server automatically
-    pusher: (entries) =>
-      fetch("/api/sync", {
+    pusher: async (entries) => {
+      const response = await fetch("/api/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(entries),
-      }),
+      });
+      if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+      const { results } = await response.json();
+      return results; // OutboxAck[]
+    },
   });
 
   if (isHydrating) return <p>Loading from cache…</p>;
@@ -117,12 +121,16 @@ interface TodoState {
 const { data, update, isHydrating, isOffline } = useSync<TodoState>("todos", {
   initialState: { todos: [] },
   fetcher: () => fetch("/api/todos").then((r) => r.json()),
-  pusher: (entries) =>
-    fetch("/api/sync", {
+  pusher: async (entries) => {
+    const response = await fetch("/api/sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entries),
-    }),
+    });
+    if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+    const { results } = await response.json();
+    return results; // OutboxAck[]
+  },
 });
 
 function addTodo() {

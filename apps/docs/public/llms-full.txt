@@ -70,12 +70,16 @@ function TodoApp() {
     fetcher: () => fetch("/api/todos").then((r) => r.json()),
     
     // Push pending mutations to the server automatically
-    pusher: (entries) =>
-      fetch("/api/sync", {
+    pusher: async (entries) => {
+      const response = await fetch("/api/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(entries),
-      }),
+      });
+      if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+      const { results } = await response.json();
+      return results; // OutboxAck[]
+    },
   });
 
   if (isHydrating) return <p>Loading from cache…</p>;
@@ -150,12 +154,16 @@ interface TodoState {
 const { data, update, isHydrating, isOffline } = useSync<TodoState>("todos", {
   initialState: { todos: [] },
   fetcher: () => fetch("/api/todos").then((r) => r.json()),
-  pusher: (entries) =>
-    fetch("/api/sync", {
+  pusher: async (entries) => {
+    const response = await fetch("/api/sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entries),
-    }),
+    });
+    if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+    const { results } = await response.json();
+    return results; // OutboxAck[]
+  },
 });
 
 function addTodo() {
@@ -266,7 +274,7 @@ Every time you mutate state via `update()`, the data flows through several stage
 ```
 
 1. **User Action:** You call `update(draft => { draft.count++ })`.
-2. **Draft processing:** Our zero-dependency, proxy-based `produceWithPatches` generator intercepts draft mutations and produces the `nextState`, as well as `patches` and `inversePatches`.
+2. **Draft processing:** Our proxy-based `produceWithPatches` generator intercepts draft mutations and produces the `nextState`, as well as `patches` and `inversePatches`.
 3. **Optimistic UI:** The in-memory cache is updated instantly. The UI re-renders synchronously.
 4. **Persistence:** The `nextState` is written to IndexedDB. A new `OutboxEntry` is appended to the outbox queue in IndexedDB.
 5. **Synchronization:** The background loop wakes up, reads the outbox, and attempts to push pending entries to the server.
@@ -276,7 +284,7 @@ Every time you mutate state via `update()`, the data flows through several stage
 Because Syncraft Labs updates the memory instantly (before IndexedDB confirms the write), the UI never hangs on slow storage. 
 
 However, if the IndexedDB write fails (e.g., due to strict storage quotas in private browsing), Syncraft Labs performs an **automatic rollback**:
-1. The memory is reverted to the previous state using captured `inversePatches`.
+1. The memory is reverted to the previous state using captured `inversePatches`, which are stored in apply-ready (reverse) order.
 2. All subscribers are re-notified with the reverted state.
 3. The UI gracefully snaps back, and the `error` state is populated for you to render a warning.
 
@@ -286,13 +294,11 @@ Syncraft Labs is structured into three distinct layers to provide flexibility an
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  Component Layer (React / Vue)                              │
+│  Component Layer (React / Vue bindings)                     │
 │                                                             │
-│  useSync("todos", { fetcher, pusher })                      │
+│  SyncraftProvider / createSyncraft + useSync                │
 │       │                                                     │
 │       ├──▶ useSyncExternalStore / shallowRef                │
-│       ├──▶ Auto-hydration (onMount)                         │
-│       ├──▶ Background sync loop (pusher)                    │
 │       └──▶ Network tracking (online/offline)                │
 └─────────────────┬───────────────────────────────────────────┘
                   │
@@ -300,10 +306,13 @@ Syncraft Labs is structured into three distinct layers to provide flexibility an
 │  Core Layer (@syncraft-labs/core)                           │
 │                                                             │
 │  createSyncStore<T>({ storageKey, initialState })           │
+│  BaseStoreController                                        │
 │       │                                                     │
-│       ├──▶ In-memory cache (instant reads)                  │
-│       ├──▶ Custom produceWithPatches (immutable mutations)  │
-│       ├──▶ Subscriber notifications (sync, immediate)       │
+│       ├──▶ Auto-hydration + initial fetch                   │
+│       ├──▶ Background sync loop (pusher + retries)          │
+│       ├──▶ Conflict resolution + applyRemoteState           │
+│       ├──▶ In-memory cache + subscriber notifications       │
+│       ├──▶ Proxy produceWithPatches (immutable mutations)   │
 │       └──▶ Optimistic update + rollback on failure          │
 └─────────────────┬───────────────────────────────────────────┘
                   │
@@ -311,11 +320,12 @@ Syncraft Labs is structured into three distinct layers to provide flexibility an
 │  Storage Layer (IndexedDB via idb)                          │
 │                                                             │
 │  Database: "syncraft-labs_{key}"                            │
-│  ┌──────────────────┐  ┌────────────────────────┐           │
-│  │  state store     │  │  outbox store          │           │
-│  │  key: "current"  │  │  key: entry.id (UUID)  │           │
-│  │  value: T        │  │  value: OutboxEntry<T> │           │
-│  └──────────────────┘  └────────────────────────┘           │
+│  Object stores:                                             │
+│    • state           — document snapshot                    │
+│    • state_entities  — collection-mode entity rows          │
+│    • outbox          — pending OutboxEntry queue            │
+│    • outbox_archive  — retained synced entries              │
+│    • meta            — schema version metadata              │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -329,6 +339,8 @@ Inside this database, there are object stores configured based on your `storageM
 1. **`state` store (`storageMode: "document"`):** Holds exactly one row (`key: "current"`). This contains the full snapshot blob of your data.
 2. **`state_entities` store (`storageMode: "collection"`):** Holds individual per-entity records keyed by entity ID. Updating one entity writes only its record rather than rewriting the entire state blob.
 3. **`outbox` store:** Holds pending mutations. Each row is an `OutboxEntry` containing the exact patches that were applied, a timestamp, and a UUID.
+4. **`outbox_archive` store:** Stores acknowledged entries when `retainSyncedEntries: true`, with `archivedAt` and `syncStatus: "synced"`.
+5. **`meta` store:** Stores internal metadata such as the persisted `schemaVersion`.
 
 ---
 
@@ -378,11 +390,11 @@ Create a new store instance. Each store manages one slice of state identified by
 | `getOutbox(limit?)` | `(limit?: number) => Promise<readonly OutboxEntry<T>[]>` | Read pending mutations, oldest first |
 | `getPendingCount()` | `() => Promise<number>` | Number of mutations waiting in the outbox |
 | `subscribeOutbox(listener)` | `(listener: () => void) => Unsubscribe` | Notified on local writes, acknowledgements, purge, and cross-tab broadcasts |
-| `compactOutbox()` | `() => Promise<readonly OutboxEntry<T>[]>` | Return compacted view of outbox entries (last-write-wins) |
+| `compactOutbox()` | `() => Promise<readonly OutboxEntry<T>[]>` | Return compacted view of outbox entries with rollback-safe inverses and deterministic IDs |
 | `clearOutbox(ids)` | `(ids: readonly string[]) => Promise<void>` | Remove acknowledged entries by ID |
 | `getArchivedOutbox(limit?)` | `(limit?: number) => Promise<readonly ArchivedOutboxEntry<T>[]>` | Read the audit archive when `retainSyncedEntries` is enabled |
 | `clearArchivedOutbox(options?)` | `(options?: { olderThan?: number }) => Promise<number>` | Delete archived entries, optionally older than a Unix ms timestamp |
-| `purge()` | `() => Promise<void>` | Delete the IndexedDB database, clear the snapshot, and allow hydration again |
+| `purge()` | `() => Promise<void>` | Delete the IndexedDB database, notify other tabs to clear their snapshots, and allow hydration again |
 | `destroy()` | `() => void` | Close IndexedDB connection, clear listeners |
 | `isHydrating` | `boolean` (getter) | `true` until `hydrate()` completes |
 
@@ -400,16 +412,20 @@ Two patterns:
 - **Mutate the draft** (most common): `(draft) => { draft.count += 1; }`
 - **Replace entirely**: `() => freshDataFromServer`
 
+Returning the draft itself is also valid: `(draft) => { draft.count += 1; return draft; }` behaves like an in-place mutation. Patches stay granular, and draft proxies are unwrapped before they can appear in `nextState` or patch values.
+
 #### `OutboxEntry<T>`
 
 ```ts
 interface OutboxEntry<T> {
-  readonly id: string;           // UUID v4, also the idempotency key
+  readonly id: string;           // UUID v4 for raw entries; deterministic for compacted entries
   readonly timestamp: number;    // Unix ms
   readonly patches: Patch[];     // Applied JSON patches
-  readonly inversePatches: Patch[]; // Inverse patches for rollback
+  readonly inversePatches: Patch[]; // Undo patches in apply-ready (reverse) order
 }
 ```
+
+`patches` are ordered for forward application. `inversePatches` are stored in reverse order, ready to apply directly: `applyPatches(nextState, entry.inversePatches)` restores the pre-mutation state without a manual `.reverse()`.
 
 #### `OutboxAck`
 
@@ -505,6 +521,12 @@ isUnsupportedType(/test/);     // true (unsupported)
 
 Compact an array of outbox entries by merging consecutive mutations to the same path (last-write-wins). Returns `{ compacted, originalIds }` or `null` if empty.
 
+Compaction preserves forward replay and rollback semantics:
+
+- Parent and root replacements supersede earlier child patches, folding discarded inverses into the replacement inverse.
+- Path-based `add` → `remove` pairs cancel only when the path was absent from the base state; positional array `add`/`remove` operations stay ordered and only cancel when no intervening mutation touched the array.
+- Multi-entry results get a deterministic `compact-<count>-<hash>` ID derived from the original entry IDs, while a single entry is returned unchanged.
+
 ```ts
 import { compactOutbox } from "@syncraft-labs/core";
 
@@ -533,6 +555,7 @@ Apply an array of Immer-style JSON patches to a base state object. Returns a new
 import { applyPatches } from "@syncraft-labs/core";
 
 const nextState = applyPatches(baseState, entry.patches);
+const rolledBack = applyPatches(nextState, entry.inversePatches);
 ```
 
 #### `Patch`
@@ -963,6 +986,18 @@ Tab 1                                     Tab 2
 
 ---
 
+## Purge and Logout Across Tabs
+
+`store.purge()` (also exposed as `purge()` from `useSync`) coordinates every open tab before deleting the database:
+
+1. The tab calling `purge()` closes its own IndexedDB connection and posts a `SYNCRAFT_PURGE_REQUEST` message.
+2. Other tabs on the same storage key close their connections, reset their in-memory snapshot to `undefined`, and notify state and outbox subscribers. Their UI clears immediately instead of showing stale data.
+3. Once every tab has released its connection, the database is deleted and the calling tab clears its own snapshot. A later `hydrate()` starts from the configured initial state.
+
+`clearOutbox()` is serialized with `set()`, `setServerState()`, and `purge()`, so acknowledgement cleanup cannot race a database deletion.
+
+---
+
 <a id="guides-conflict-resolution"></a>
 # Conflict Resolution
 
@@ -1363,10 +1398,10 @@ Every `update()` call produces an `OutboxEntry<T>` stored in IndexedDB:
 
 ```ts
 interface OutboxEntry<T> {
-  id: string;           // UUID — unique per mutation
+  id: string;           // UUID for raw entries; deterministic for compacted entries
   timestamp: number;    // Unix ms — when the mutation was created
   patches: Patch[];     // Applied patches — what changed
-  inversePatches: Patch[];  // Inverse patches — how to undo
+  inversePatches: Patch[];  // Undo patches in apply-ready (reverse) order
 }
 ```
 
@@ -1375,9 +1410,11 @@ interface OutboxEntry<T> {
 | Field | Use Case |
 |-------|----------|
 | `patches` | **Granular** — apply individual changes (add, replace, remove) |
-| `inversePatches` | **Undo** — server-side rollback if the mutation is rejected |
+| `inversePatches` | **Undo** — apply directly to the new state for server-side rollback |
 | `timestamp` | **Ordering** — resolve conflicts by time |
-| `id` | **Idempotency** — prevent duplicate processing |
+| `id` | **Idempotency** — stable for compacted entries derived from original IDs |
+
+`inversePatches` are already reversed for you. Pass them straight to `applyPatches(nextState, inversePatches)` to roll back; do not call `.reverse()` manually.
 
 ---
 
@@ -1580,6 +1617,8 @@ With `compaction: "merge"`, consecutive mutations touching the same path are mer
 
 Merging destroys per-entry identity, so the server must return one acknowledgement for the compacted entry and Syncraft fans it out to the original ids. If you only need smaller payloads, prefer acknowledging entries individually and batching on the server.
 
+Compaction keeps forward and inverse patches aligned: parent and root replacements fold superseded child inverses, and positional array mutations stay ordered instead of being deduplicated. Multi-entry results receive a deterministic `compact-<count>-<hash>` ID derived from the original entry ids, so recompacting the same entries yields the same ID.
+
 You can also run compaction manually on any store instance or array of outbox entries:
 
 ```ts
@@ -1620,9 +1659,9 @@ A correct round trip has four phases, always in this order:
 
 Skipping step 2 is what causes lost writes. Skipping the "outbox empty" guard on step 4 is what causes resurrected edits: a pull applied while local mutations are still queued can overwrite them before they are pushed.
 
-> **[CAUTION]**
->
-> Push before pull. Pull only when `pendingCount` is `0`.
+:::caution
+Push before pull. Pull only when `pendingCount` is `0`.
+:::
 
 ---
 
@@ -1746,9 +1785,9 @@ The client sends the raw outbox entries. Your server decides what a mutation mea
 
 Return HTTP `200` when the batch was processed, even if individual mutations were rejected. Reserve non-2xx responses for transport or server failures that should retry the whole batch.
 
-> **[TIP]**
->
-> Store `(mutation_id, result)` with a retention window longer than your maximum offline period. A device that was offline for a month will replay old mutations after it reconnects.
+:::tip
+Store `(mutation_id, result)` with a retention window longer than your maximum offline period. A device that was offline for a month will replay old mutations after it reconnects.
+:::
 
 ---
 
@@ -1833,9 +1872,9 @@ useSync<ActivityState>("activities", {
 
 Render the conflict list as a non-blocking banner or toast. Do not silently discard it: from the user's point of view, their edit was accepted locally and then disappeared.
 
-> **[NOTE]**
->
-> Persistent conflict notifications require your own table. Syncraft only reports the acknowledgement; it does not store conflict history.
+:::note
+Persistent conflict notifications require your own table. Syncraft only reports the acknowledgement; it does not store conflict history.
+:::
 
 ---
 
@@ -3113,6 +3152,10 @@ Just send the state snapshot directly using `PUT` or `PATCH`.
 ### Client Setup
 
 ```tsx
+import { useRef } from "react";
+
+const latestDataRef = useRef<BoardState>(initialState);
+
 const { data, update } = useSync<BoardState>(`board-${boardId}`, {
   initialState,
 
@@ -3120,14 +3163,20 @@ const { data, update } = useSync<BoardState>(`board-${boardId}`, {
   fetcher: () => fetch(`/api/boards/${boardId}`).then((r) => r.json()),
 
   // Standard REST PUT — Syncraft triggers this automatically after local edits
-  pusher: async () => {
-    await fetch(`/api/boards/${boardId}`, {
+  pusher: async (entries) => {
+    const response = await fetch(`/api/boards/${boardId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data), // Sends the entire state snapshot
+      // Read the latest snapshot from a ref, never from a stale React closure
+      body: JSON.stringify(latestDataRef.current),
     });
+    if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+    return entries.map((e) => ({ id: e.id, status: "applied" as const }));
   },
 });
+
+// Keep the ref synchronized with every store snapshot
+latestDataRef.current = data ?? latestDataRef.current;
 ```
 
 You can still use optimistic actions like `addCard`, `updateCard`, or `deleteCard`:
@@ -3581,7 +3630,7 @@ export interface BoardState {
 
 ```tsx
 // useKanban.ts
-import { useEffect, useCallback } from "react";
+import { useEffect, useCallback, useRef } from "react";
 import { useSync } from "@syncraft-labs/react";
 import type { BoardState, Priority } from "./types";
 
@@ -3595,6 +3644,8 @@ const initialData: BoardState = {
 };
 
 export function useKanban(boardId: string, token: string) {
+  const latestBoardRef = useRef<BoardState>(initialData);
+
   const {
     data: board = initialData,
     update,
@@ -3619,27 +3670,35 @@ export function useKanban(boardId: string, token: string) {
       }).then((r) => r.json()),
 
     // Option A: Granular patch sync (Best for multi-user collaboration)
-    pusher: (entries) =>
-      fetch(`/api/boards/${boardId}/sync`, {
+    pusher: async (entries) => {
+      const response = await fetch(`/api/boards/${boardId}/sync`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(entries),
-      }).then((r) => {
-        if (!r.ok) throw new Error("Sync failed");
-      }),
+      });
+      if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+      const { results } = await response.json();
+      return results; // OutboxAck[]
+    },
 
     // Option B: Traditional REST PUT (Simplest — no patch parsing on backend)
-    // pusher: async () => {
-    //   await fetch(`/api/boards/${boardId}`, {
+    // pusher: async (entries) => {
+    //   const response = await fetch(`/api/boards/${boardId}`, {
     //     method: "PUT",
     //     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    //     body: JSON.stringify(board),
+    //     // Read the latest snapshot from a ref, never from a stale React closure
+    //     body: JSON.stringify(latestBoardRef.current),
     //   });
+    //   if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+    //   return entries.map((e) => ({ id: e.id, status: "applied" as const }));
     // },
   });
+
+  // Keep the ref synchronized so pushers always send the latest snapshot
+  latestBoardRef.current = board;
 
   // Listen to remote changes
   useEffect(() => {
@@ -3801,11 +3860,16 @@ const newTitle = ref("");
 const { data: board, update, isOffline, isSyncing } = useSync<BoardState>(`board-${props.boardId}`, {
   initialState: { columns: [], cards: {} },
   fetcher: () => fetch(`/api/boards/${props.boardId}`).then((r) => r.json()),
-  pusher: (entries) =>
-    fetch(`/api/boards/${props.boardId}/sync`, {
+  pusher: async (entries) => {
+    const response = await fetch(`/api/boards/${props.boardId}/sync`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entries),
-    }),
+    });
+    if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+    const { results } = await response.json();
+    return results; // OutboxAck[]
+  },
 });
 
 function addCard(colId: string) {
@@ -3911,13 +3975,21 @@ Then in your `useSync` configuration:
 const { data, update } = useSync("workspace", {
   initialState,
   pusher: async (entries) => {
-    // Only the leader tab pushes to the backend
-    if (!isLeaderTab()) return;
+    // Only the leader tab pushes to the backend. Non-leader tabs keep entries
+    // pending by acknowledging them as "retry" instead of dropping them.
+    if (!isLeaderTab()) {
+      return entries.map((e) => ({ id: e.id, status: "retry" as const }));
+    }
 
-    await fetch("/api/sync", {
+    const res = await fetch("/api/sync", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entries),
     });
+    if (!res.ok) throw new Error(`Sync failed: ${res.status}`);
+
+    const { results } = await res.json();
+    return results; // OutboxAck[]
   },
 });
 ```
@@ -3926,25 +3998,29 @@ const { data, update } = useSync("workspace", {
 
 ## 3. Compact Outbox Before Pushing
 
-If users rapidly edit state (e.g. dragging sliders or typing notes), hundreds of mutations can queue up. `compactOutbox` merges consecutive edits to the same paths into a single patch:
+If users rapidly edit state (e.g. dragging sliders or typing notes), hundreds of mutations can queue up. Enable the built-in `compaction: "merge"` option so Syncraft merges consecutive edits to the same paths before calling `pusher`:
 
 ```ts
-import { compactOutbox } from "@syncraft-labs/core";
-
 const { data, update } = useSync("notes", {
   initialState,
+  // Merge queued patches before pushing; BaseStoreController maps the ack
+  // back to every original outbox entry automatically.
+  compaction: "merge",
   pusher: async (entries) => {
-    // Merge consecutive patches
-    const result = compactOutbox(entries);
-    const payload = result ? [result.compacted] : entries;
-
-    await fetch("/api/sync", {
+    const res = await fetch("/api/sync", {
       method: "POST",
-      body: JSON.stringify(payload),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(entries),
     });
+    if (!res.ok) throw new Error(`Sync failed: ${res.status}`);
+
+    const { results } = await res.json();
+    return results; // OutboxAck[]
   },
 });
 ```
+
+> **Note:** The `compactOutbox` utility from `@syncraft-labs/core` is intended for core-only integrations that use `createSyncStore` directly. Do not call it manually inside a `useSync` pusher: its synthetic `compact-...` ID does not match the pending entries' `originalIds`, so `normalizeAcks()` cannot resolve the ack and entries would keep retrying.
 
 ---
 

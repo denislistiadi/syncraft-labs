@@ -73,13 +73,21 @@ Then in your `useSync` configuration:
 const { data, update } = useSync("workspace", {
   initialState,
   pusher: async (entries) => {
-    // Only the leader tab pushes to the backend
-    if (!isLeaderTab()) return;
+    // Only the leader tab pushes to the backend. Non-leader tabs keep entries
+    // pending by acknowledging them as "retry" instead of dropping them.
+    if (!isLeaderTab()) {
+      return entries.map((e) => ({ id: e.id, status: "retry" as const }));
+    }
 
-    await fetch("/api/sync", {
+    const res = await fetch("/api/sync", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entries),
     });
+    if (!res.ok) throw new Error(`Sync failed: ${res.status}`);
+
+    const { results } = await res.json();
+    return results; // OutboxAck[]
   },
 });
 ```
@@ -88,25 +96,29 @@ const { data, update } = useSync("workspace", {
 
 ## 3. Compact Outbox Before Pushing
 
-If users rapidly edit state (e.g. dragging sliders or typing notes), hundreds of mutations can queue up. `compactOutbox` merges consecutive edits to the same paths into a single patch:
+If users rapidly edit state (e.g. dragging sliders or typing notes), hundreds of mutations can queue up. Enable the built-in `compaction: "merge"` option so Syncraft merges consecutive edits to the same paths before calling `pusher`:
 
 ```ts
-import { compactOutbox } from "@syncraft-labs/core";
-
 const { data, update } = useSync("notes", {
   initialState,
+  // Merge queued patches before pushing; BaseStoreController maps the ack
+  // back to every original outbox entry automatically.
+  compaction: "merge",
   pusher: async (entries) => {
-    // Merge consecutive patches
-    const result = compactOutbox(entries);
-    const payload = result ? [result.compacted] : entries;
-
-    await fetch("/api/sync", {
+    const res = await fetch("/api/sync", {
       method: "POST",
-      body: JSON.stringify(payload),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(entries),
     });
+    if (!res.ok) throw new Error(`Sync failed: ${res.status}`);
+
+    const { results } = await res.json();
+    return results; // OutboxAck[]
   },
 });
 ```
+
+> **Note:** The `compactOutbox` utility from `@syncraft-labs/core` is intended for core-only integrations that use `createSyncStore` directly. Do not call it manually inside a `useSync` pusher: its synthetic `compact-...` ID does not match the pending entries' `originalIds`, so `normalizeAcks()` cannot resolve the ack and entries would keep retrying.
 
 ---
 

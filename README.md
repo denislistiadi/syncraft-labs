@@ -40,9 +40,9 @@ Your users get **zero-latency updates** that survive page refreshes, network out
 | **React Suspense** | Dedicated `useSyncSuspense` hook for seamless integration with React Suspense |
 | **SSR-Ready (Next.js/Nuxt)** | Provider pattern guarantees isolated state across requests (no data leaks) |
 | **Dev-mode immutability** | Automatic deep freezing in development to prevent accidental direct state mutations |
-| **Proxy drafts** | Mutate state like plain JS — zero-dependency proxy engine handles immutability |
+| **Proxy drafts** | Mutate state like plain JS — the proxy draft engine has no extra dependencies |
 | **Map & Set support** | Dedicated proxy handlers for `Map` and `Set` with granular patch generation |
-| **Tiny footprint** | Tree-shakeable, zero-dependency engine for draft mutations |
+| **Tiny footprint** | Tree-shakeable engine with minimal dependency (idb); the proxy draft engine itself adds no extra dependencies |
 | **Type-safe** | Full TypeScript with strict mode, generics, and JSDoc (`T extends Record<string, unknown> \| any[]`) |
 | **React 18+** | `useSyncExternalStore` for tear-free concurrent rendering |
 | **Vue 3.3+** | `shallowRef` composable — no deep reactivity overhead |
@@ -91,6 +91,7 @@ function TodoApp() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(entries),
       });
+      if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
       const { results } = await response.json();
       return results; // OutboxAck[]
     },
@@ -199,6 +200,7 @@ const { data, update, isHydrating, isOffline } = useSync<TodoState>("todos", {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entries),
     });
+    if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
     const { results } = await response.json();
     return results; // OutboxAck[]
   },
@@ -272,13 +274,11 @@ store.destroy();
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  Component Layer (React / Vue)                              │
+│  Component Layer (React / Vue bindings)                     │
 │                                                             │
-│  useSync("todos", { fetcher, pusher })                      │
+│  SyncraftProvider / createSyncraft + useSync                │
 │       │                                                     │
 │       ├──▶ useSyncExternalStore / shallowRef                │
-│       ├──▶ Auto-hydration (onMount)                         │
-│       ├──▶ Background sync loop (pusher)                    │
 │       └──▶ Network tracking (online/offline)                │
 └─────────────────┬───────────────────────────────────────────┘
                   │
@@ -286,10 +286,13 @@ store.destroy();
 │  Core Layer (@syncraft-labs/core)                           │
 │                                                             │
 │  createSyncStore<T>({ storageKey, initialState })           │
+│  BaseStoreController                                        │
 │       │                                                     │
-│       ├──▶ In-memory cache (instant reads)                  │
+│       ├──▶ Auto-hydration + initial fetch                   │
+│       ├──▶ Background sync loop (pusher + retries)          │
+│       ├──▶ Conflict resolution + applyRemoteState           │
+│       ├──▶ In-memory cache + subscriber notifications       │
 │       ├──▶ Proxy produceWithPatches (immutable mutations)   │
-│       ├──▶ Subscriber notifications (sync, immediate)       │
 │       └──▶ Optimistic update + rollback on failure          │
 └─────────────────┬───────────────────────────────────────────┘
                   │
@@ -297,11 +300,12 @@ store.destroy();
 │  Storage Layer (IndexedDB via idb)                          │
 │                                                             │
 │  Database: "syncraft-labs_{key}"                            │
-│  ┌──────────────────┐  ┌────────────────────────┐           │
-│  │  state store      │  │  outbox store           │           │
-│  │  key: "current"   │  │  key: entry.id (UUID)   │           │
-│  │  value: T         │  │  value: OutboxEntry<T>   │           │
-│  └──────────────────┘  └────────────────────────┘           │
+│  Object stores:                                             │
+│    • state           — document snapshot                    │
+│    • state_entities  — collection-mode entity rows          │
+│    • outbox          — pending OutboxEntry queue            │
+│    • outbox_archive  — retained synced entries              │
+│    • meta            — schema version metadata              │
 └─────────────────────────────────────────────────────────────┘
 ```
 

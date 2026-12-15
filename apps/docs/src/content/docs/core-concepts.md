@@ -39,7 +39,7 @@ Every time you mutate state via `update()`, the data flows through several stage
 ```
 
 1. **User Action:** You call `update(draft => { draft.count++ })`.
-2. **Draft processing:** Our zero-dependency, proxy-based `produceWithPatches` generator intercepts draft mutations and produces the `nextState`, as well as `patches` and `inversePatches`.
+2. **Draft processing:** Our proxy-based `produceWithPatches` generator intercepts draft mutations and produces the `nextState`, as well as `patches` and `inversePatches`.
 3. **Optimistic UI:** The in-memory cache is updated instantly. The UI re-renders synchronously.
 4. **Persistence:** The `nextState` is written to IndexedDB. A new `OutboxEntry` is appended to the outbox queue in IndexedDB.
 5. **Synchronization:** The background loop wakes up, reads the outbox, and attempts to push pending entries to the server.
@@ -59,13 +59,11 @@ Syncraft Labs is structured into three distinct layers to provide flexibility an
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  Component Layer (React / Vue)                              │
+│  Component Layer (React / Vue bindings)                     │
 │                                                             │
-│  useSync("todos", { fetcher, pusher })                      │
+│  SyncraftProvider / createSyncraft + useSync                │
 │       │                                                     │
 │       ├──▶ useSyncExternalStore / shallowRef                │
-│       ├──▶ Auto-hydration (onMount)                         │
-│       ├──▶ Background sync loop (pusher)                    │
 │       └──▶ Network tracking (online/offline)                │
 └─────────────────┬───────────────────────────────────────────┘
                   │
@@ -73,10 +71,13 @@ Syncraft Labs is structured into three distinct layers to provide flexibility an
 │  Core Layer (@syncraft-labs/core)                           │
 │                                                             │
 │  createSyncStore<T>({ storageKey, initialState })           │
+│  BaseStoreController                                        │
 │       │                                                     │
-│       ├──▶ In-memory cache (instant reads)                  │
-│       ├──▶ Custom produceWithPatches (immutable mutations)  │
-│       ├──▶ Subscriber notifications (sync, immediate)       │
+│       ├──▶ Auto-hydration + initial fetch                   │
+│       ├──▶ Background sync loop (pusher + retries)          │
+│       ├──▶ Conflict resolution + applyRemoteState           │
+│       ├──▶ In-memory cache + subscriber notifications       │
+│       ├──▶ Proxy produceWithPatches (immutable mutations)   │
 │       └──▶ Optimistic update + rollback on failure          │
 └─────────────────┬───────────────────────────────────────────┘
                   │
@@ -84,11 +85,12 @@ Syncraft Labs is structured into three distinct layers to provide flexibility an
 │  Storage Layer (IndexedDB via idb)                          │
 │                                                             │
 │  Database: "syncraft-labs_{key}"                            │
-│  ┌──────────────────┐  ┌────────────────────────┐           │
-│  │  state store     │  │  outbox store          │           │
-│  │  key: "current"  │  │  key: entry.id (UUID)  │           │
-│  │  value: T        │  │  value: OutboxEntry<T> │           │
-│  └──────────────────┘  └────────────────────────┘           │
+│  Object stores:                                             │
+│    • state           — document snapshot                    │
+│    • state_entities  — collection-mode entity rows          │
+│    • outbox          — pending OutboxEntry queue            │
+│    • outbox_archive  — retained synced entries              │
+│    • meta            — schema version metadata              │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -102,3 +104,5 @@ Inside this database, there are object stores configured based on your `storageM
 1. **`state` store (`storageMode: "document"`):** Holds exactly one row (`key: "current"`). This contains the full snapshot blob of your data.
 2. **`state_entities` store (`storageMode: "collection"`):** Holds individual per-entity records keyed by entity ID. Updating one entity writes only its record rather than rewriting the entire state blob.
 3. **`outbox` store:** Holds pending mutations. Each row is an `OutboxEntry` containing the exact patches that were applied, a timestamp, and a UUID.
+4. **`outbox_archive` store:** Stores acknowledged entries when `retainSyncedEntries: true`, with `archivedAt` and `syncStatus: "synced"`.
+5. **`meta` store:** Stores internal metadata such as the persisted `schemaVersion`.

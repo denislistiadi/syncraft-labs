@@ -112,7 +112,7 @@ test(core): add outbox overflow test cases
 
 - **TypeScript** strict mode — no `any` unless absolutely necessary
 - **JSDoc** comments on all public API surfaces
-- **Immer** for all state mutations — never mutate directly
+- **Proxy drafts** for all state mutations — never mutate directly
 - Keep files focused — one concept per file
 - Prefer `readonly` arrays and interfaces where possible
 

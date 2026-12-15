@@ -43,7 +43,7 @@ export interface BoardState {
 
 ```tsx
 // useKanban.ts
-import { useEffect, useCallback } from "react";
+import { useEffect, useCallback, useRef } from "react";
 import { useSync } from "@syncraft-labs/react";
 import type { BoardState, Priority } from "./types";
 
@@ -57,6 +57,8 @@ const initialData: BoardState = {
 };
 
 export function useKanban(boardId: string, token: string) {
+  const latestBoardRef = useRef<BoardState>(initialData);
+
   const {
     data: board = initialData,
     update,
@@ -81,27 +83,35 @@ export function useKanban(boardId: string, token: string) {
       }).then((r) => r.json()),
 
     // Option A: Granular patch sync (Best for multi-user collaboration)
-    pusher: (entries) =>
-      fetch(`/api/boards/${boardId}/sync`, {
+    pusher: async (entries) => {
+      const response = await fetch(`/api/boards/${boardId}/sync`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(entries),
-      }).then((r) => {
-        if (!r.ok) throw new Error("Sync failed");
-      }),
+      });
+      if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+      const { results } = await response.json();
+      return results; // OutboxAck[]
+    },
 
     // Option B: Traditional REST PUT (Simplest — no patch parsing on backend)
-    // pusher: async () => {
-    //   await fetch(`/api/boards/${boardId}`, {
+    // pusher: async (entries) => {
+    //   const response = await fetch(`/api/boards/${boardId}`, {
     //     method: "PUT",
     //     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    //     body: JSON.stringify(board),
+    //     // Read the latest snapshot from a ref, never from a stale React closure
+    //     body: JSON.stringify(latestBoardRef.current),
     //   });
+    //   if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+    //   return entries.map((e) => ({ id: e.id, status: "applied" as const }));
     // },
   });
+
+  // Keep the ref synchronized so pushers always send the latest snapshot
+  latestBoardRef.current = board;
 
   // Listen to remote changes
   useEffect(() => {
@@ -263,11 +273,16 @@ const newTitle = ref("");
 const { data: board, update, isOffline, isSyncing } = useSync<BoardState>(`board-${props.boardId}`, {
   initialState: { columns: [], cards: {} },
   fetcher: () => fetch(`/api/boards/${props.boardId}`).then((r) => r.json()),
-  pusher: (entries) =>
-    fetch(`/api/boards/${props.boardId}/sync`, {
+  pusher: async (entries) => {
+    const response = await fetch(`/api/boards/${props.boardId}/sync`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entries),
-    }),
+    });
+    if (!response.ok) throw new Error(`Sync failed: ${response.status}`);
+    const { results } = await response.json();
+    return results; // OutboxAck[]
+  },
 });
 
 function addCard(colId: string) {
