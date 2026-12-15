@@ -1,11 +1,11 @@
 ---
 title: Migrating to 0.9
-description: Upgrade guide from Syncraft Labs 0.8 to 0.9 - per-entry acknowledgements, compaction defaults, merge base changes, IndexedDB schema v5, schema migrations, purge on logout, and reactive pendingCount.
+description: Upgrade guide from Syncraft Labs 0.8 to 0.9 - per-entry acknowledgements, compaction defaults, merge base changes, IndexedDB schema v6, schema migrations, purge on logout, and reactive pendingCount.
 head:
   - tag: meta
     attrs:
       name: keywords
-      content: syncraft migration, 0.8 to 0.9, outbox acknowledgement, breaking changes, indexeddb v5, schemaVersion
+      content: syncraft migration, 0.8 to 0.9, outbox acknowledgement, breaking changes, indexeddb v6, schemaVersion
 ---
 
 0.9 makes the outbox tell the truth. Pushes are acknowledged per entry, the merge base only advances when the server has confirmed every mutation, and local data has an explicit lifecycle.
@@ -108,11 +108,11 @@ resolver: ({ local, remote, base }) => {
 
 `lastWriteWins` (the default) is unaffected in practice: remote still wins.
 
-### 4. IndexedDB schema v5
+### 4. IndexedDB schema v6
 
-The database gains a `meta` object store for the persisted schema version. The upgrade is automatic; existing state and outbox entries are preserved.
+The database gains a `meta` object store for the persisted schema version and a `timestamp` index on the `outbox` object store. The upgrade is automatic and non-destructive from v1-v5; existing state and outbox entries are preserved.
 
-Downgrading to 0.8 after the database has been opened at v5 will fail because IndexedDB refuses to open a database with a lower version. If you need to roll back, call `purge()` first or clear the site data.
+Downgrading to 0.8 after the database has been opened at v6 will fail because IndexedDB refuses to open a database with a lower version. If you need to roll back, call `purge()` first or clear the site data.
 
 ---
 
@@ -204,4 +204,4 @@ At minimum, cover these four scenarios:
 3. **Conflict does not loop.** Return `conflict`; confirm the entry leaves the outbox and `onPushResult` fires once.
 4. **Migration clears stale patches.** Persist state at version 1 with a queued mutation, boot at version 2 with `migrate`, and confirm the state is migrated and `pendingCount` is `0`.
 
-See [Reliable Sync](/docs/guides/reliable-sync) for the full server contract and [Testing](/docs/guides/testing) for `fake-indexeddb` setup.
+See [Reliable Sync](/guides/reliable-sync) for the full server contract and [Testing](/guides/testing) for `fake-indexeddb` setup.

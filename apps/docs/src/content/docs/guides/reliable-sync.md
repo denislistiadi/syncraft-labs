@@ -189,7 +189,7 @@ Rules that keep the journal correct:
 - **Page the response.** Return `has_more: true` and let the client call again with `next_cursor` until it is `false`.
 - **Handle expired cursors.** If `cursor` is older than your retention window, return `reset_required` plus a full snapshot. The client must replace its local state and restart from the new cursor.
 
-On the client, apply the pulled snapshot through `applyRemoteState()` or `refetch()` - never through `update()`. `update()` appends to the outbox, which would echo server data back as a local mutation.
+On the client, apply the pulled snapshot through `applyRemoteState()` or `refetch()` - never through `update()`. `refetch()` calls `fetcher` and writes the result with `setServerState()`; it does not push queued mutations. `update()` appends to the outbox, which would echo server data back as a local mutation.
 
 ```ts
 // Pull only after the outbox has drained.
@@ -246,12 +246,14 @@ Persistent conflict notifications require your own table. Syncraft only reports 
 
 ## Retry and Backoff
 
+`refetch()` is a pull, not a push retry: it fetches the latest state via `fetcher` and applies it with `setServerState()`. It does not drain the outbox or invoke `pusher`. Queued mutations drain through the background sync loop (the next `syncInterval` tick, a `triggerSync()` call such as the reconnect handler, or a remount).
+
 The background loop already handles retry scheduling:
 
-- `retry` acknowledgements keep entries in the outbox and schedule the next attempt with exponential backoff (`1s`, `2s`, `4s`, ... capped at 30s).
+- `retry` acknowledgements keep entries in the outbox and schedule the next attempt with exponential backoff. `retryCount` is incremented before `1000 * 2^retryCount`, so the first retry waits **2 seconds**; subsequent delays are 4s, 8s, 16s, 32s, and capped at **60 seconds** (`MAX_RETRY_DELAY = 60_000`).
 - A thrown `pusher` error keeps the whole batch queued and backs off the same way.
 - `navigator.onLine === false` pauses the loop without consuming retries.
-- A non-retryable `SyncraftError` halts the queue until the next manual `refetch()` or remount.
+- A non-retryable `SyncraftError` halts the queue until the next sync trigger (such as a reconnect `triggerSync()` call or a remount); `refetch()` alone does not resume pushing.
 
 Your server should distinguish transient from permanent failures:
 

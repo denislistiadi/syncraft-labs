@@ -47,14 +47,20 @@ The simplest approach — send current full state to the server and overwrite:
 ```tsx
 const { data, update } = useSync<TodoState>("todos", {
   initialState: { todos: [] },
-  fetcher: () => fetch("/api/todos").then((r) => r.json()),
+  fetcher: async () => {
+    const response = await fetch("/api/todos");
+    if (!response.ok) throw new Error(`Fetch failed: HTTP ${response.status}`);
+    return response.json();
+  },
   pusher: async (entries) => {
     // Send current state snapshot
-    await fetch("/api/todos", {
+    const response = await fetch("/api/todos", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
+    if (!response.ok) throw new Error(`Sync failed: HTTP ${response.status}`);
+    return entries.map((entry) => ({ id: entry.id, status: "applied" as const }));
   },
 });
 ```
@@ -151,7 +157,7 @@ app.post("/api/sync", async (req, res) => {
 - ❌ Requires patch handling logic on the server
 
 :::tip
-The full protocol - cursor pulls, `has_more`, expired cursors, and server-wins conflict handling - is documented in [Reliable Sync](/docs/guides/reliable-sync).
+The full protocol - cursor pulls, `has_more`, expired cursors, and server-wins conflict handling - is documented in [Reliable Sync](/guides/reliable-sync).
 :::
 
 ---

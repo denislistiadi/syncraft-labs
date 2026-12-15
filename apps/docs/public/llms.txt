@@ -8,6 +8,7 @@
 ## Overview & Setup
 - [Getting Started](https://syncraft-labs.web.id/getting-started/): Installation and quick start guide for Syncraft Labs in React, Vue, and vanilla JS.
 - [Core Concepts](https://syncraft-labs.web.id/core-concepts/): Learn the mental model behind Syncraft Labs - Architecture, Data Flow, Optimistic Updates, and Storage Schema.
+- [Playground](https://syncraft-labs.web.id/playground/): Interactive live demo of Syncraft Labs local-first state synchronization, optimistic writes, and offline persistence.
 
 ## Packages
 - [Core Package (@syncraft-labs/core)](https://syncraft-labs.web.id/packages/core/): Framework-agnostic store engine, storage adapters, and outbox queue management.
@@ -41,7 +42,7 @@
 
 ## Releases
 - [Changelog](https://syncraft-labs.web.id/reference/changelog/): Release history, version migration notes, and upgrades for Syncraft Labs across all packages.
-- [Migrating to 0.9](https://syncraft-labs.web.id/reference/migration-09/): Upgrade checklist for per-entry acknowledgements, compaction defaults, IndexedDB v5, schema migrations, and purge.
+- [Migrating to 0.9](https://syncraft-labs.web.id/reference/migration-09/): Upgrade checklist for per-entry acknowledgements, compaction defaults, non-destructive IndexedDB v6 upgrade, schema migrations, and purge.
 
 ## Full Documentation & Sitemaps
 - [llms-full.txt](https://syncraft-labs.web.id/llms-full.txt): Complete compiled documentation in a single file for AI agents and LLMs.
