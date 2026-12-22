@@ -12,6 +12,7 @@ export type {
   QuotaExceededInfo,
   QuotaExceededHandler,
 } from "./config.js";
+export type { StorageCodec } from "./codec.js";
 export type {
   OutboxEntry,
   ArchivedOutboxEntry,

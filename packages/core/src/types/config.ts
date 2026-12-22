@@ -1,5 +1,8 @@
 import type { Patch } from "../produce/types.js";
 import type { EncryptionKeyInput } from "./crypto.js";
+import type { StorageCodec } from "./codec.js";
+
+export type { StorageCodec } from "./codec.js";
 
 /**
  * Strategy used to resolve conflicts between local state and incoming remote state.
@@ -59,6 +62,12 @@ export interface BaseSyncStoreConfig<T> {
   readonly maxOutboxSize?: number | undefined;
   readonly overflowStrategy?: OutboxOverflowStrategy | undefined;
   readonly onOverflow?: ((info: OutboxOverflowInfo) => void | Promise<void>) | undefined;
+  /**
+   * Optional storage codec used to encode all persisted state and outbox payloads at rest.
+   * When provided, it takes precedence over `encryptionKey`.
+   * @default undefined
+   */
+  readonly codec?: StorageCodec | undefined;
   /**
    * Optional Web Crypto encryption key or passphrase used to encrypt state at rest in IndexedDB using AES-GCM.
    * Accepts a CryptoKey (AES-GCM), a raw Uint8Array (16, 24, or 32 bytes), or a passphrase string.

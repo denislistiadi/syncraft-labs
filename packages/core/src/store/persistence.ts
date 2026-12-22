@@ -8,8 +8,10 @@ import {
 } from "../storage/db.js";
 import { withQuotaGuard, type QuotaExceededHandler } from "../storage/withQuotaGuard.js";
 import type { OutboxEntry } from "../types.js";
-import { encryptData } from "../crypto/index.js";
+import type { StorageCodecInput } from "../storage/state.js";
+import { normalizeStorageCodec } from "../storage/state.js";
 import { encryptEntities } from "../storage/collection.js";
+import { encodeOutboxEntry } from "../storage/outbox.js";
 
 interface CollectionDeltas {
   isFullRewrite: boolean;
@@ -48,10 +50,11 @@ export async function persistState<T>(
   storageKey: string,
   onQuotaExceeded?: QuotaExceededHandler,
   outboxEntry?: OutboxEntry<T>,
-  cryptoKey?: CryptoKey | null,
+  codecInput?: StorageCodecInput,
   options?: { fullRewrite?: boolean },
 ): Promise<void> {
   const op = async () => {
+    const codec = normalizeStorageCodec(codecInput);
     let collectionData: {
       isFullRewrite: boolean;
       entriesToPut: [string, unknown][];
@@ -66,15 +69,19 @@ export async function persistState<T>(
           nextState && typeof nextState === "object"
             ? (nextState as Record<string, unknown>)
             : {};
-        const entriesToPut = await encryptEntities(full, cryptoKey);
+        const entriesToPut = await encryptEntities(full, codec);
         collectionData = { isFullRewrite: true, entriesToPut, deletedKeys: [] };
       } else if (Object.keys(deltas.updatedEntities).length > 0 || deltas.deletedKeys.length > 0) {
-        const entriesToPut = await encryptEntities(deltas.updatedEntities, cryptoKey);
+        const entriesToPut = await encryptEntities(deltas.updatedEntities, codec);
         collectionData = { isFullRewrite: false, entriesToPut, deletedKeys: deltas.deletedKeys };
       }
     } else {
-      stateToStore = cryptoKey ? await encryptData(nextState, cryptoKey) : nextState;
+      stateToStore = codec ? await codec.encode(nextState) : nextState;
     }
+
+    const outboxRecord = outboxEntry
+      ? await encodeOutboxEntry(outboxEntry, codec)
+      : undefined;
 
     const stateStoreName = storageMode === "collection" ? STATE_ENTITIES_STORE : STATE_STORE;
     const storeNames = outboxEntry ? [stateStoreName, OUTBOX_STORE] : [stateStoreName];
@@ -84,7 +91,7 @@ export async function persistState<T>(
 
     if (storageMode === "collection" && collectionData) {
       if (collectionData.isFullRewrite) {
-        await stateStore.clear();
+        promises.push(stateStore.clear());
         for (const [key, entity] of collectionData.entriesToPut) {
           promises.push(stateStore.put(entity, key));
         }
@@ -102,7 +109,7 @@ export async function persistState<T>(
 
     if (outboxEntry) {
       const outboxStore = tx.objectStore(OUTBOX_STORE);
-      promises.push(outboxStore.put(outboxEntry));
+      promises.push(outboxStore.put(outboxRecord));
     }
 
     promises.push(tx.done);

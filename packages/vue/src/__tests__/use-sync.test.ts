@@ -7,7 +7,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { defineComponent, type ShallowRef, type Ref } from "vue";
-import { createSyncStore, SyncraftError } from "@syncraft-labs/core";
+import { createSyncStore, SyncraftError, type StorageCodec } from "@syncraft-labs/core";
 import { createSyncraft, useSync } from "../index.js";
 
 // ─────────────────────────────────────────────────────────────
@@ -554,6 +554,51 @@ describe("useSync (Vue)", () => {
       const { isEncryptedPayload } = await import("@syncraft-labs/core");
       expect(raw).toBeDefined();
       expect(isEncryptedPayload(raw)).toBe(true);
+    });
+
+    it("should forward a custom codec option and persist encoded state", async () => {
+      const key = uniqueKey();
+      const initialState: TestState = { count: 6, items: ["encoded-vue"] };
+      const encode = vi.fn((value: unknown) => `vue-codec:${JSON.stringify(value)}`);
+      const codec: StorageCodec = {
+        id: "vue-test-codec",
+        encode,
+        decode: <T>(raw: unknown): T => {
+          if (typeof raw !== "string" || !raw.startsWith("vue-codec:")) {
+            throw new Error("Invalid Vue test codec payload");
+          }
+          return JSON.parse(raw.slice("vue-codec:".length)) as T;
+        },
+      };
+
+      const { result } = mountComposable<TestState>(key, {
+        initialState,
+        codec,
+      });
+
+      await waitFor(() => {
+        expect(result.isHydrating.value).toBe(false);
+      });
+
+      expect(encode).toHaveBeenCalled();
+      const raw = await new Promise<unknown>((resolve, reject) => {
+        const req = indexedDB.open(`syncraft-labs_${key}`);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction("state", "readonly");
+          const getReq = tx.objectStore("state").get("current");
+          getReq.onerror = () => {
+            db.close();
+            reject(getReq.error);
+          };
+          getReq.onsuccess = () => {
+            db.close();
+            resolve(getReq.result);
+          };
+        };
+      });
+      expect(raw).toBe(`vue-codec:${JSON.stringify(initialState)}`);
     });
   });
 
