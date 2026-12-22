@@ -33,6 +33,7 @@ export type { UseSyncOptions, UseSyncReturn } from "./types.js";
 export type {
   SyncraftErrorSource,
   SyncraftErrorOptions,
+  StorageCodec,
   OutboxAck,
   OutboxAckError,
   OutboxAckStatus,

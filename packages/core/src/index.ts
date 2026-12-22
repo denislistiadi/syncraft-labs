@@ -74,6 +74,7 @@ export type {
   EncryptedPayload,
   EncryptionKeyInput,
 } from "./types.js";
+export type { StorageCodec } from "./types/codec.js";
 
 export type {
   SyncraftErrorSource,

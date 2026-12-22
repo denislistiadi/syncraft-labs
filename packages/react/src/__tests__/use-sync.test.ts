@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import { createSyncStore, SyncraftError } from "@syncraft-labs/core";
+import { createSyncStore, SyncraftError, type StorageCodec } from "@syncraft-labs/core";
 import { useSync, _resetRegistry, SyncraftProvider } from "../index.js";
 
 // ─────────────────────────────────────────────────────────────
@@ -643,6 +643,51 @@ describe("useSync", () => {
       const { isEncryptedPayload } = await import("@syncraft-labs/core");
       expect(raw).toBeDefined();
       expect(isEncryptedPayload(raw)).toBe(true);
+    });
+
+    it("should forward a custom codec option and persist encoded state", async () => {
+      const key = uniqueKey();
+      const initialState: TestState = { count: 5, items: ["encoded-react"] };
+      const encode = vi.fn((value: unknown) => `react-codec:${JSON.stringify(value)}`);
+      const codec: StorageCodec = {
+        id: "react-test-codec",
+        encode,
+        decode: <T>(raw: unknown): T => {
+          if (typeof raw !== "string" || !raw.startsWith("react-codec:")) {
+            throw new Error("Invalid React test codec payload");
+          }
+          return JSON.parse(raw.slice("react-codec:".length)) as T;
+        },
+      };
+
+      const { result } = renderHook(
+        () => useSync<TestState>(key, { initialState, codec }),
+        { wrapper: SyncraftProvider },
+      );
+
+      await waitFor(() => {
+        expect(result.current.isHydrating).toBe(false);
+      });
+
+      expect(encode).toHaveBeenCalled();
+      const raw = await new Promise<unknown>((resolve, reject) => {
+        const req = indexedDB.open(`syncraft-labs_${key}`);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction("state", "readonly");
+          const getReq = tx.objectStore("state").get("current");
+          getReq.onerror = () => {
+            db.close();
+            reject(getReq.error);
+          };
+          getReq.onsuccess = () => {
+            db.close();
+            resolve(getReq.result);
+          };
+        };
+      });
+      expect(raw).toBe(`react-codec:${JSON.stringify(initialState)}`);
     });
   });
 

@@ -12,6 +12,8 @@ import { createBroadcaster } from "./broadcast.js";
 import { withQuotaGuard } from "../storage/withQuotaGuard.js";
 import type { IDBPDatabase } from "idb";
 import { resolveCryptoKey } from "../crypto/index.js";
+import type { StorageCodec } from "../types/codec.js";
+import { createCryptoKeyCodec } from "../storage/state.js";
 
 
 export function createSyncStore<T extends Record<string, unknown>>(config: SyncStoreConfig<T>): SyncStore<T> {
@@ -26,6 +28,29 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
   }
   const ctx = createStoreContext<T>(config, createMonotonicClock());
   ctx.initialState = processedInitialState;
+
+  if (config.codec && config.encryptionKey) {
+    ctx.logger.warn(
+      `[Syncraft Labs] Both "codec" and "encryptionKey" were provided for store "${storageKey}". The "codec" option takes precedence and "encryptionKey" will be ignored.`,
+    );
+  }
+
+  let activeCodec: StorageCodec | null = null;
+  const resolveActiveCodec = async (): Promise<StorageCodec | null> => {
+    if (activeCodec) return activeCodec;
+    if (config.codec) {
+      activeCodec = config.codec;
+      return activeCodec;
+    }
+    if (config.encryptionKey) {
+      const cryptoKey =
+        ctx.cryptoKey ?? (await resolveCryptoKey(config.encryptionKey, storageKey));
+      ctx.cryptoKey = cryptoKey;
+      activeCodec = createCryptoKeyCodec(cryptoKey);
+      return activeCodec;
+    }
+    return null;
+  };
 
   if (ctx.storageMode === "collection" && !ctx.idField) throw new Error(`[Syncraft Labs] idField is required when storageMode is "collection" for store "${storageKey}".`);
 
@@ -58,6 +83,8 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       ctx.db = null;
     }
     ctx.memoryState = undefined;
+    ctx.cryptoKey = null;
+    activeCodec = null;
     ctx.isHydrated = false;
     ctx.hasWarnedPreHydration = false;
     notifyListeners(undefined);
@@ -108,7 +135,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
     ids: readonly string[],
   ): Promise<void> => {
     if (ctx.retainSyncedEntries) {
-      await archiveOutbox(currentDB, ids);
+      await archiveOutbox(currentDB, ids, activeCodec);
     } else {
       await clearOutboxStorage(currentDB, ids);
     }
@@ -122,8 +149,8 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       if (ctx.db !== null) {
         const persisted =
           ctx.storageMode === "collection"
-            ? await readCollectionState<T>(ctx.db, ctx.cryptoKey)
-            : await readState<T>(ctx.db, ctx.cryptoKey);
+            ? await readCollectionState<T>(ctx.db, activeCodec)
+            : await readState<T>(ctx.db, activeCodec);
         if (persisted !== undefined) {
           ctx.memoryState = isDevMode() ? deepFreeze(persisted) : persisted;
           return ctx.memoryState;
@@ -190,7 +217,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
             storageKey,
             ctx.onQuotaExceeded,
             outboxEntry,
-            ctx.cryptoKey,
+            activeCodec,
           );
           if (ctx.purgeEpoch !== epoch || ctx.db === null) {
             if (ctx.memoryState === nextMemoryState) ctx.memoryState = undefined;
@@ -234,7 +261,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
             storageKey,
             ctx.onQuotaExceeded,
             undefined,
-            ctx.cryptoKey,
+            activeCodec,
             { fullRewrite: true },
           );
         } catch (error) {
@@ -258,7 +285,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
     async getOutbox(limit?: number): Promise<readonly OutboxEntry<T>[]> {
       assertNotDestroyed();
       const currentDB = assertDB();
-      return readOutbox<T>(currentDB, limit);
+      return readOutbox<T>(currentDB, limit, activeCodec);
     },
     async getPendingCount(): Promise<number> {
       assertNotDestroyed();
@@ -299,14 +326,14 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
     async compactOutbox(): Promise<readonly OutboxEntry<T>[]> {
       assertNotDestroyed();
       const currentDB = assertDB();
-      const entries = await readOutbox<T>(currentDB);
+      const entries = await readOutbox<T>(currentDB, undefined, activeCodec);
       const result = compactOutboxFn(entries);
       return result ? [result.compacted] : [];
     },
     async getArchivedOutbox(limit?: number): Promise<readonly ArchivedOutboxEntry<T>[]> {
       assertNotDestroyed();
       const currentDB = assertDB();
-      return readArchivedOutbox<T>(currentDB, limit);
+      return readArchivedOutbox<T>(currentDB, limit, activeCodec);
     },
     async clearArchivedOutbox(options?: { olderThan?: number }): Promise<number> {
       assertNotDestroyed();
@@ -318,28 +345,26 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       if (ctx.isHydrated && ctx.db !== null) return ctx.memoryState;
       if (ctx.hydrationPromise !== null) return ctx.hydrationPromise;
       ctx.hydrationPromise = (async () => {
+        const codec = await resolveActiveCodec();
         ctx.db = await openSyncDB(storageKey);
-        if (config.encryptionKey && !ctx.cryptoKey) {
-          ctx.cryptoKey = await resolveCryptoKey(config.encryptionKey, storageKey);
-        }
         const persisted =
           ctx.storageMode === "collection"
-            ? await readCollectionState<T>(ctx.db, ctx.cryptoKey)
-            : await readState<T>(ctx.db, ctx.cryptoKey);
+            ? await readCollectionState<T>(ctx.db, codec)
+            : await readState<T>(ctx.db, codec);
         const targetSchemaVersion = config.schemaVersion ?? 1;
         const storedSchemaVersion = await readSchemaVersion(ctx.db);
 
         const persistHydratedState = async (state: T): Promise<void> => {
           if (ctx.storageMode === "collection") {
             await withQuotaGuard(
-              () => writeCollectionState(ctx.db!, state, ctx.cryptoKey),
+              () => writeCollectionState(ctx.db!, state, codec),
               { storageKey, operation: "writeCollectionState" },
               ctx.onQuotaExceeded,
               ctx.logger
             );
           } else {
             await withQuotaGuard(
-              () => writeState(ctx.db!, state, ctx.cryptoKey),
+              () => writeState(ctx.db!, state, codec),
               { storageKey, operation: "writeState" },
               ctx.onQuotaExceeded,
               ctx.logger
@@ -376,7 +401,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
               validateStateShape(migrated, `migrate() for store "${storageKey}"`, [], new WeakSet(), ctx.logger);
             }
 
-            const staleOutbox = await readOutbox<T>(ctx.db);
+            const staleOutbox = await readOutbox<T>(ctx.db, undefined, codec);
             if (staleOutbox.length > 0) {
               await clearOutboxStorage(ctx.db, staleOutbox.map((entry) => entry.id));
               notifyOutboxListeners();
@@ -435,6 +460,8 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
         }
         await deleteSyncDB(storageKey);
         ctx.memoryState = undefined;
+        ctx.cryptoKey = null;
+        activeCodec = null;
         ctx.isHydrated = false;
         ctx.hasWarnedPreHydration = false;
         ctx.listeners.forEach((listener) => listener(undefined as unknown as T));
@@ -459,6 +486,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       ctx.purgeListeners.clear();
       ctx.memoryState = undefined;
       ctx.cryptoKey = null;
+      activeCodec = null;
       ctx.isHydrated = false;
       ctx.isDestroyed = true;
       if (ctx.channel) {

@@ -30,6 +30,7 @@ export type { UseNetworkStatusReturn } from "./use-network.js";
 export type {
   SyncraftErrorSource,
   SyncraftErrorOptions,
+  StorageCodec,
   OutboxAck,
   OutboxAckError,
   OutboxAckStatus,

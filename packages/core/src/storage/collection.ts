@@ -1,36 +1,40 @@
 import type { SyncDB } from "./db.js";
 import { STATE_ENTITIES_STORE } from "./db.js";
-import { encryptData, decryptData, isEncryptedPayload } from "../crypto/index.js";
+import { isEncryptedPayload } from "../crypto/index.js";
 import { SyncraftError } from "../errors.js";
+import { normalizeStorageCodec, type StorageCodecInput } from "./state.js";
 
 export async function encryptEntities(
   entities: Record<string, unknown>,
-  cryptoKey?: CryptoKey | null,
+  codecInput?: StorageCodecInput,
 ): Promise<[string, unknown][]> {
-  if (!cryptoKey) return Object.entries(entities);
+  const codec = normalizeStorageCodec(codecInput);
+  if (!codec) return Object.entries(entities);
   return Promise.all(
     Object.entries(entities).map(async ([key, value]): Promise<[string, unknown]> => [
       key,
-      await encryptData(value, cryptoKey),
+      await codec.encode(value),
     ]),
   );
 }
 
 export async function readCollectionState<T>(
   db: SyncDB,
-  cryptoKey?: CryptoKey | null,
+  codecInput?: StorageCodecInput,
 ): Promise<T | undefined> {
   const keys = await db.getAllKeys(STATE_ENTITIES_STORE);
   if (keys.length === 0) return undefined;
   const values = await db.getAll(STATE_ENTITIES_STORE);
+  const codec = normalizeStorageCodec(codecInput);
   const result: Record<string, unknown> = {};
 
-  if (cryptoKey) {
-    await Promise.all(
-      keys.map(async (key, i) => {
-        result[String(key)] = await decryptData(values[i], cryptoKey);
-      }),
+  if (codec) {
+    const decodedValues = await Promise.all(
+      values.map((value) => codec.decode<unknown>(value)),
     );
+    keys.forEach((key, i) => {
+      result[String(key)] = decodedValues[i];
+    });
   } else {
     for (let i = 0; i < keys.length; i++) {
       const val = values[i];
@@ -51,9 +55,9 @@ export async function writeCollectionEntities(
   db: SyncDB,
   updatedEntities: Record<string, unknown>,
   deletedKeys: readonly string[] = [],
-  cryptoKey?: CryptoKey | null,
+  codecInput?: StorageCodecInput,
 ): Promise<void> {
-  const entriesToPut = await encryptEntities(updatedEntities, cryptoKey);
+  const entriesToPut = await encryptEntities(updatedEntities, codecInput);
   const tx = db.transaction(STATE_ENTITIES_STORE, "readwrite");
   const store = tx.objectStore(STATE_ENTITIES_STORE);
   const promises: Promise<unknown>[] = [];
@@ -66,22 +70,17 @@ export async function writeCollectionEntities(
 export async function writeCollectionState<T>(
   db: SyncDB,
   value: T,
-  cryptoKey?: CryptoKey | null,
+  codecInput?: StorageCodecInput,
 ): Promise<void> {
   const entriesToPut =
     value && typeof value === "object"
-      ? await encryptEntities(value as Record<string, unknown>, cryptoKey)
+      ? await encryptEntities(value as Record<string, unknown>, codecInput)
       : [];
 
   const tx = db.transaction(STATE_ENTITIES_STORE, "readwrite");
   const store = tx.objectStore(STATE_ENTITIES_STORE);
-  await store.clear();
-  if (entriesToPut.length > 0) {
-    const promises: Promise<unknown>[] = [];
-    for (const [key, entity] of entriesToPut) promises.push(store.put(entity, key));
-    promises.push(tx.done);
-    await Promise.all(promises);
-  } else {
-    await tx.done;
-  }
+  const promises: Promise<unknown>[] = [store.clear()];
+  for (const [key, entity] of entriesToPut) promises.push(store.put(entity, key));
+  promises.push(tx.done);
+  await Promise.all(promises);
 }
