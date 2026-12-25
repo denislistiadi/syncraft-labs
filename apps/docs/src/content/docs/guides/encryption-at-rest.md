@@ -51,7 +51,7 @@ Syncraft Labs adheres strictly to a **zero-knowledge security architecture**:
 > [!IMPORTANT]
 > **The Library NEVER Stores Your Encryption Keys**
 >
-> 1. Syncraft Labs does not persist or cache your `CryptoKey`, raw keys, or passphrases to IndexedDB, LocalStorage, sessionStorage, cookies, or any persistent medium.
+> 1. Syncraft Labs does not persist or cache your `CryptoKey`, raw keys, or passphrases to IndexedDB, LocalStorage, sessionStorage, cookies, or any persistent medium. Only non-secret per-database salt metadata (`crypto_salt`) and its iteration count are stored to derive passphrase keys.
 > 2. **Application Responsibility**: Your host application must manage key lifecycle (e.g. deriving a key from the user's master password upon login, holding it in an ephemeral module variable or React/Vue context, and wiping it on logout).
 > 3. **Irrecoverable Data Loss**: Because AES-GCM is cryptographically strong and authenticated, **if the user loses their password or encryption key, persisted IndexedDB data cannot be decrypted or recovered by anyone—including the library authors or server operators.**
 
@@ -88,7 +88,7 @@ const cryptoKey = await generateEncryptionKey(256);
 ```
 
 ### 2. User Passphrase (`string`)
-Syncraft automatically derives a 256-bit AES-GCM key using **PBKDF2** (100,000 iterations, SHA-256) salted deterministically with `syncraft-salt:${storageKey}`:
+For new databases, Syncraft automatically derives a 256-bit AES-GCM key using **PBKDF2-HMAC-SHA-256** with **600,000 iterations** and a random 16-byte salt per database. The salt and iteration count are persisted as non-secret metadata under `crypto_salt` in IndexedDB; the passphrase itself is never stored:
 
 ```ts
 const store = createSyncStore<AppState>({
@@ -96,6 +96,10 @@ const store = createSyncStore<AppState>({
   encryptionKey: "user-provided-master-passphrase",
 });
 ```
+
+Existing v0.8 databases that already contain ciphertext but have no `crypto_salt` record continue to use the legacy deterministic salt `syncraft-salt:${storageKey}` with 100,000 iterations. No `crypto_salt` record is written for those legacy databases. After `purge()`, the next hydration generates a fresh salt for the recreated database.
+
+An empty passphrase is rejected with `SyncraftError` before IndexedDB is opened or `crypto_salt` is written.
 
 ### 3. Raw Bytes (`Uint8Array`)
 Raw 16-byte (128-bit), 24-byte (192-bit), or 32-byte (256-bit) cryptographic key imported directly via `crypto.subtle.importKey`:
@@ -132,6 +136,28 @@ await store.set((draft) => {
   draft.medicalHistory.push("Annual checkup completed");
 });
 ```
+
+### Custom Codec and `@syncraft-labs/core/crypto`
+
+`encryptionKey` automatically creates the built-in AES-GCM codec. For explicit control over the codec instance, import `createAesGcmCodec` from the `@syncraft-labs/core/crypto` subpath (it is also re-exported from the package root):
+
+```ts
+import { createSyncStore } from "@syncraft-labs/core";
+import { createAesGcmCodec } from "@syncraft-labs/core/crypto";
+
+const storageKey = "my-secure-store";
+const codec = createAesGcmCodec("user-provided-master-passphrase", storageKey);
+
+const store = createSyncStore<AppState>({
+  storageKey,
+  codec,
+});
+```
+
+When a `codec` is provided, it takes precedence over `encryptionKey`. The AES-GCM codec lazily derives and caches the key, and resets that cache on local `purge()`, cross-tab purge requests, and `destroy()` so a new salt is used after the database is recreated. Custom `StorageCodec` implementations may optionally expose `reset()` for the same lifecycle hook.
+
+> [!NOTE]
+> Encrypted payloads are serialized as JSON before AES-GCM encryption. `Map` and `Set` values are not supported in encrypted stores; convert them to plain objects or arrays before persisting. In development mode, `encryptData` throws a `SyncraftError` when it detects them.
 
 ### React (`@syncraft-labs/react`)
 

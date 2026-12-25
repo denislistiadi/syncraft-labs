@@ -48,6 +48,7 @@ export {
   generateEncryptionKey,
   exportEncryptionKey,
   importEncryptionKey,
+  createAesGcmCodec,
 } from "./crypto/index.js";
 
 // ── Types ─────────────────────────────────────────────────────

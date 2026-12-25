@@ -1,5 +1,42 @@
 import { SyncraftError } from "../errors.js";
+import { isDevMode } from "../guards/isDevMode.js";
 import type { EncryptedPayload } from "../types/crypto.js";
+
+function findMapOrSet(
+  value: unknown,
+  seen: WeakSet<object>,
+  path: string,
+): string | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  if (value instanceof Map) return `Map at "${path || "<root>"}"`;
+  if (value instanceof Set) return `Set at "${path || "<root>"}"`;
+  if (
+    value instanceof Date ||
+    value instanceof RegExp ||
+    value instanceof ArrayBuffer ||
+    ArrayBuffer.isView(value)
+  ) {
+    return undefined;
+  }
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const found = findMapOrSet(value[i], seen, path ? `${path}.${i}` : String(i));
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    const found = findMapOrSet(
+      (value as Record<string, unknown>)[key],
+      seen,
+      path ? `${path}.${key}` : key,
+    );
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
 
 export function isEncryptedPayload(val: unknown): val is EncryptedPayload {
   if (typeof val !== "object" || val === null) return false;
@@ -23,6 +60,15 @@ export async function encryptData<T>(
   data: T,
   key: CryptoKey,
 ): Promise<EncryptedPayload> {
+  if (isDevMode()) {
+    const unsupported = findMapOrSet(data, new WeakSet<object>(), "");
+    if (unsupported !== undefined) {
+      throw new SyncraftError(
+        `Cannot encrypt state containing ${unsupported}. Map and Set values are not supported by encrypted JSON persistence and would be silently stored as "{}". Convert them to plain objects or arrays before persisting.`,
+        { source: "store", retryable: false },
+      );
+    }
+  }
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const encoded = new TextEncoder().encode(JSON.stringify(data));
   const dataBuffer = await globalThis.crypto.subtle.encrypt(

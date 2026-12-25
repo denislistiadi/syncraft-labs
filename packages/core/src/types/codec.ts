@@ -11,4 +11,6 @@ export interface StorageCodec {
   encode(value: unknown): Promise<unknown> | unknown;
   /** Decode a persisted value read from IndexedDB. */
   decode<T>(raw: unknown): Promise<T> | T;
+  /** Clear any internal cached state when the store is purged or destroyed. */
+  reset?(): void;
 }

@@ -11,9 +11,8 @@ import { createStoreContext } from "./context.js";
 import { createBroadcaster } from "./broadcast.js";
 import { withQuotaGuard } from "../storage/withQuotaGuard.js";
 import type { IDBPDatabase } from "idb";
-import { resolveCryptoKey } from "../crypto/index.js";
+import { createAesGcmCodec } from "../crypto/index.js";
 import type { StorageCodec } from "../types/codec.js";
-import { createCryptoKeyCodec } from "../storage/state.js";
 
 
 export function createSyncStore<T extends Record<string, unknown>>(config: SyncStoreConfig<T>): SyncStore<T> {
@@ -43,10 +42,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       return activeCodec;
     }
     if (config.encryptionKey) {
-      const cryptoKey =
-        ctx.cryptoKey ?? (await resolveCryptoKey(config.encryptionKey, storageKey));
-      ctx.cryptoKey = cryptoKey;
-      activeCodec = createCryptoKeyCodec(cryptoKey);
+      activeCodec = createAesGcmCodec(config.encryptionKey, storageKey);
       return activeCodec;
     }
     return null;
@@ -84,6 +80,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
     }
     ctx.memoryState = undefined;
     ctx.cryptoKey = null;
+    activeCodec?.reset?.();
     activeCodec = null;
     ctx.isHydrated = false;
     ctx.hasWarnedPreHydration = false;
@@ -461,6 +458,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
         await deleteSyncDB(storageKey);
         ctx.memoryState = undefined;
         ctx.cryptoKey = null;
+        activeCodec?.reset?.();
         activeCodec = null;
         ctx.isHydrated = false;
         ctx.hasWarnedPreHydration = false;
@@ -486,6 +484,7 @@ export function createSyncStore<T extends Record<string, unknown>>(config: SyncS
       ctx.purgeListeners.clear();
       ctx.memoryState = undefined;
       ctx.cryptoKey = null;
+      activeCodec?.reset?.();
       activeCodec = null;
       ctx.isHydrated = false;
       ctx.isDestroyed = true;

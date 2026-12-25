@@ -44,32 +44,46 @@ export async function resolveCryptoKey(
         { source: "store", retryable: false },
       );
     }
-    const enc = new TextEncoder();
-    const baseKey = await globalThis.crypto.subtle.importKey(
-      "raw",
-      enc.encode(input),
-      { name: "PBKDF2" },
-      false,
-      ["deriveKey"],
-    );
-    const salt = enc.encode(`syncraft-salt:${storageKey}`);
-    return await globalThis.crypto.subtle.deriveKey(
-      {
-        name: "PBKDF2",
-        salt,
-        iterations: 100000,
-        hash: "SHA-256",
-      },
-      baseKey,
-      { name: "AES-GCM", length: 256 },
-      false,
-      ["encrypt", "decrypt"],
-    );
+    const salt = new TextEncoder().encode(`syncraft-salt:${storageKey}`);
+    return await deriveKeyFromPassphrase(input, salt, 100_000);
   }
 
   throw new SyncraftError(
     "Invalid encryption key input: expected CryptoKey, Uint8Array, or string passphrase.",
     { source: "store", retryable: false },
+  );
+}
+
+export async function deriveKeyFromPassphrase(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number,
+): Promise<CryptoKey> {
+  if (passphrase.length === 0) {
+    throw new SyncraftError(
+      "Encryption passphrase cannot be empty.",
+      { source: "store", retryable: false },
+    );
+  }
+  const enc = new TextEncoder();
+  const baseKey = await globalThis.crypto.subtle.importKey(
+    "raw",
+    enc.encode(passphrase),
+    { name: "PBKDF2" },
+    false,
+    ["deriveKey"],
+  );
+  return await globalThis.crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt: salt as unknown as BufferSource,
+      iterations,
+      hash: "SHA-256",
+    },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
   );
 }
 
