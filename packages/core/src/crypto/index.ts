@@ -10,3 +10,5 @@ export {
   encryptData,
   decryptData,
 } from "./payload.js";
+
+export { createAesGcmCodec } from "./codec.js";

@@ -384,7 +384,8 @@ Create a new store instance. Each store manages one slice of state identified by
 | `onQuotaExceeded` | `(info: QuotaExceededInfo) => void` | `undefined` | Callback invoked on storage quota exhaustion |
 | `storageMode` | `"document" \| "collection"` | `"document"` | Storage strategy: `"document"` (single blob) or `"collection"` (per-entity records) |
 | `idField` | `string` | `undefined` | Required when `storageMode` is `"collection"`. Property name of entity unique ID |
-| `encryptionKey` | `EncryptionKeyInput` | `undefined` | Encrypt state at rest with AES-GCM. Accepts a `CryptoKey`, raw bytes, or a passphrase |
+| `codec` | `StorageCodec` | `undefined` | Custom storage codec for state and outbox payloads. Takes precedence over `encryptionKey` |
+| `encryptionKey` | `EncryptionKeyInput` | `undefined` | Encrypt state at rest with AES-GCM. Accepts a `CryptoKey`, raw bytes, or a passphrase (random per-database salt with PBKDF2 600,000 iterations; legacy v0.8 databases use the 100,000-iteration fallback) |
 | `retainSyncedEntries` | `boolean` | `false` | Move acknowledged outbox entries to `outbox_archive` instead of deleting them |
 | `schemaVersion` | `number` | `1` | Version of the persisted state shape |
 | `migrate` | `(persisted: unknown, fromVersion: number) => T` | `undefined` | Upgrade persisted state when `schemaVersion` changes. Clears the outbox after a successful migration |
@@ -479,6 +480,31 @@ interface ArchivedOutboxEntry<T> extends OutboxEntry<T> {
   readonly syncStatus: "synced";
 }
 ```
+
+### Cryptography (`@syncraft-labs/core/crypto`)
+
+Cryptography helpers are available from the package root and from the `@syncraft-labs/core/crypto` subpath. `createAesGcmCodec` creates the built-in AES-GCM `StorageCodec` used by `encryptionKey`:
+
+```ts
+import { createSyncStore } from "@syncraft-labs/core";
+import { createAesGcmCodec } from "@syncraft-labs/core/crypto";
+
+const storageKey = "secure-store";
+const store = createSyncStore({
+  storageKey,
+  codec: createAesGcmCodec("user-passphrase", storageKey),
+});
+```
+
+Passphrase behavior:
+
+- New databases generate a random 16-byte salt stored in IndexedDB metadata (`meta.crypto_salt`) with `600,000` PBKDF2-HMAC-SHA-256 iterations.
+- Existing v0.8 databases with ciphertext but no `crypto_salt` record fall back to the legacy deterministic salt `syncraft-salt:${storageKey}` with `100,000` iterations, without writing a new salt.
+- Empty passphrases reject with `SyncraftError` before IndexedDB is opened or `crypto_salt` is written.
+- The codec caches the derived key in memory and exposes `reset()` to clear it; stores call `reset()` on local `purge()`, cross-tab purge requests, and `destroy()`.
+- Encrypted state is JSON-serialized, so `Map` and `Set` values are not supported and throw a `SyncraftError` in development mode.
+
+Exports: `createAesGcmCodec`, `resolveCryptoKey`, `generateEncryptionKey`, `exportEncryptionKey`, `importEncryptionKey`, `encryptData`, `decryptData`, `isEncryptedPayload`, and the `StorageCodec` type (with optional `reset?(): void`).
 
 ### Utilities
 
@@ -3024,7 +3050,7 @@ Syncraft Labs adheres strictly to a **zero-knowledge security architecture**:
 > [!IMPORTANT]
 > **The Library NEVER Stores Your Encryption Keys**
 >
-> 1. Syncraft Labs does not persist or cache your `CryptoKey`, raw keys, or passphrases to IndexedDB, LocalStorage, sessionStorage, cookies, or any persistent medium.
+> 1. Syncraft Labs does not persist or cache your `CryptoKey`, raw keys, or passphrases to IndexedDB, LocalStorage, sessionStorage, cookies, or any persistent medium. Only non-secret per-database salt metadata (`crypto_salt`) and its iteration count are stored to derive passphrase keys.
 > 2. **Application Responsibility**: Your host application must manage key lifecycle (e.g. deriving a key from the user's master password upon login, holding it in an ephemeral module variable or React/Vue context, and wiping it on logout).
 > 3. **Irrecoverable Data Loss**: Because AES-GCM is cryptographically strong and authenticated, **if the user loses their password or encryption key, persisted IndexedDB data cannot be decrypted or recovered by anyone—including the library authors or server operators.**
 
@@ -3061,7 +3087,7 @@ const cryptoKey = await generateEncryptionKey(256);
 ```
 
 ### 2. User Passphrase (`string`)
-Syncraft automatically derives a 256-bit AES-GCM key using **PBKDF2** (100,000 iterations, SHA-256) salted deterministically with `syncraft-salt:${storageKey}`:
+For new databases, Syncraft automatically derives a 256-bit AES-GCM key using **PBKDF2-HMAC-SHA-256** with **600,000 iterations** and a random 16-byte salt per database. The salt and iteration count are persisted as non-secret metadata under `crypto_salt` in IndexedDB; the passphrase itself is never stored:
 
 ```ts
 const store = createSyncStore<AppState>({
@@ -3069,6 +3095,10 @@ const store = createSyncStore<AppState>({
   encryptionKey: "user-provided-master-passphrase",
 });
 ```
+
+Existing v0.8 databases that already contain ciphertext but have no `crypto_salt` record continue to use the legacy deterministic salt `syncraft-salt:${storageKey}` with 100,000 iterations. No `crypto_salt` record is written for those legacy databases. After `purge()`, the next hydration generates a fresh salt for the recreated database.
+
+An empty passphrase is rejected with `SyncraftError` before IndexedDB is opened or `crypto_salt` is written.
 
 ### 3. Raw Bytes (`Uint8Array`)
 Raw 16-byte (128-bit), 24-byte (192-bit), or 32-byte (256-bit) cryptographic key imported directly via `crypto.subtle.importKey`:
@@ -3105,6 +3135,28 @@ await store.set((draft) => {
   draft.medicalHistory.push("Annual checkup completed");
 });
 ```
+
+### Custom Codec and `@syncraft-labs/core/crypto`
+
+`encryptionKey` automatically creates the built-in AES-GCM codec. For explicit control over the codec instance, import `createAesGcmCodec` from the `@syncraft-labs/core/crypto` subpath (it is also re-exported from the package root):
+
+```ts
+import { createSyncStore } from "@syncraft-labs/core";
+import { createAesGcmCodec } from "@syncraft-labs/core/crypto";
+
+const storageKey = "my-secure-store";
+const codec = createAesGcmCodec("user-provided-master-passphrase", storageKey);
+
+const store = createSyncStore<AppState>({
+  storageKey,
+  codec,
+});
+```
+
+When a `codec` is provided, it takes precedence over `encryptionKey`. The AES-GCM codec lazily derives and caches the key, and resets that cache on local `purge()`, cross-tab purge requests, and `destroy()` so a new salt is used after the database is recreated. Custom `StorageCodec` implementations may optionally expose `reset()` for the same lifecycle hook.
+
+> [!NOTE]
+> Encrypted payloads are serialized as JSON before AES-GCM encryption. `Map` and `Set` values are not supported in encrypted stores; convert them to plain objects or arrays before persisting. In development mode, `encryptData` throws a `SyncraftError` when it detects them.
 
 ### React (`@syncraft-labs/react`)
 

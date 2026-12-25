@@ -31,7 +31,8 @@ Create a new store instance. Each store manages one slice of state identified by
 | `onQuotaExceeded` | `(info: QuotaExceededInfo) => void` | `undefined` | Callback invoked on storage quota exhaustion |
 | `storageMode` | `"document" \| "collection"` | `"document"` | Storage strategy: `"document"` (single blob) or `"collection"` (per-entity records) |
 | `idField` | `string` | `undefined` | Required when `storageMode` is `"collection"`. Property name of entity unique ID |
-| `encryptionKey` | `EncryptionKeyInput` | `undefined` | Encrypt state at rest with AES-GCM. Accepts a `CryptoKey`, raw bytes, or a passphrase |
+| `codec` | `StorageCodec` | `undefined` | Custom storage codec for state and outbox payloads. Takes precedence over `encryptionKey` |
+| `encryptionKey` | `EncryptionKeyInput` | `undefined` | Encrypt state at rest with AES-GCM. Accepts a `CryptoKey`, raw bytes, or a passphrase (random per-database salt with PBKDF2 600,000 iterations; legacy v0.8 databases use the 100,000-iteration fallback) |
 | `retainSyncedEntries` | `boolean` | `false` | Move acknowledged outbox entries to `outbox_archive` instead of deleting them |
 | `schemaVersion` | `number` | `1` | Version of the persisted state shape |
 | `migrate` | `(persisted: unknown, fromVersion: number) => T` | `undefined` | Upgrade persisted state when `schemaVersion` changes. Clears the outbox after a successful migration |
@@ -126,6 +127,31 @@ interface ArchivedOutboxEntry<T> extends OutboxEntry<T> {
   readonly syncStatus: "synced";
 }
 ```
+
+### Cryptography (`@syncraft-labs/core/crypto`)
+
+Cryptography helpers are available from the package root and from the `@syncraft-labs/core/crypto` subpath. `createAesGcmCodec` creates the built-in AES-GCM `StorageCodec` used by `encryptionKey`:
+
+```ts
+import { createSyncStore } from "@syncraft-labs/core";
+import { createAesGcmCodec } from "@syncraft-labs/core/crypto";
+
+const storageKey = "secure-store";
+const store = createSyncStore({
+  storageKey,
+  codec: createAesGcmCodec("user-passphrase", storageKey),
+});
+```
+
+Passphrase behavior:
+
+- New databases generate a random 16-byte salt stored in IndexedDB metadata (`meta.crypto_salt`) with `600,000` PBKDF2-HMAC-SHA-256 iterations.
+- Existing v0.8 databases with ciphertext but no `crypto_salt` record fall back to the legacy deterministic salt `syncraft-salt:${storageKey}` with `100,000` iterations, without writing a new salt.
+- Empty passphrases reject with `SyncraftError` before IndexedDB is opened or `crypto_salt` is written.
+- The codec caches the derived key in memory and exposes `reset()` to clear it; stores call `reset()` on local `purge()`, cross-tab purge requests, and `destroy()`.
+- Encrypted state is JSON-serialized, so `Map` and `Set` values are not supported and throw a `SyncraftError` in development mode.
+
+Exports: `createAesGcmCodec`, `resolveCryptoKey`, `generateEncryptionKey`, `exportEncryptionKey`, `importEncryptionKey`, `encryptData`, `decryptData`, `isEncryptedPayload`, and the `StorageCodec` type (with optional `reset?(): void`).
 
 ### Utilities
 
